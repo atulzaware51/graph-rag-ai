@@ -51,7 +51,7 @@ From the repository root:
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Edit `.env` and set one or more provider API keys. The default order is Gemini, then Groq, then Mistral; providers without keys are skipped. Set `LLM_PROVIDER` to choose the primary provider and `LLM_FALLBACK_PROVIDERS` to change the fallback order. Models can be overridden with `GEMINI_MODEL`, `GROQ_MODEL`, and `MISTRAL_MODEL`. Keep real keys in the untracked local `.env` file; `.env.example` contains placeholders only. Failover reduces outages but cannot help if all configured providers are unavailable or out of quota. `DATABASE_URL` is optional for local development; without it, graph records use `data/graphsheet.db`. For production graph storage, set it to a PostgreSQL URL such as `postgresql://user:password@host:5432/graphsheet`; the PostgreSQL driver is included in `requirements.txt`. To use Neo4j for the dataset knowledge graph, set `NEO4J_URI`, `NEO4J_USERNAME`, and `NEO4J_PASSWORD` (and optionally `NEO4J_DATABASE`). Neo4j credentials are required together; Aura requires an encrypted `neo4j+s://` or `bolt+s://` URI. On the first graph build after configuration, existing datasets are rebuilt from their SQLite source records. ChromaDB stores local evidence vectors under `CHROMA_PERSIST_DIRECTORY` (default `data/chroma`). `GEMINI_MODEL` defaults to `gemini-2.5-flash` and can be changed if your account supports another model. At least one configured LLM provider key is needed for RAG answers and Text-to-SQL; upload, preview, profiling, graph, and relationship APIs do not require an LLM key. Spreadsheet uploads accept `.csv`, legacy Excel `.xls`, and `.xlsx` files.
+Edit `.env` and set one or more provider API keys. The default order is Gemini, then Groq, then Mistral; providers without keys are skipped. Set `LLM_PROVIDER` to choose the primary provider and `LLM_FALLBACK_PROVIDERS` to change the fallback order. Models can be overridden with `GEMINI_MODEL`, `GROQ_MODEL`, and `MISTRAL_MODEL`. Keep real keys in the untracked local `.env` file; `.env.example` contains placeholders only. Failover reduces outages but cannot help if all configured providers are unavailable or out of quota. `DATABASE_URL` is optional for local development; without it, graph records use `data/graphsheet.db`. For production graph storage, set it to a PostgreSQL URL such as `postgresql://user:password@host:5432/graphsheet`; the PostgreSQL driver is included in `requirements.txt`. To use Neo4j for the dataset knowledge graph, set `NEO4J_URI`, `NEO4J_USERNAME`, and `NEO4J_PASSWORD` (and optionally `NEO4J_DATABASE`). Neo4j credentials are required together; Aura requires an encrypted `neo4j+s://` or `bolt+s://` URI. On the first graph build after configuration, existing datasets are rebuilt from their SQLite source records. ChromaDB stores local evidence vectors under `CHROMA_PERSIST_DIRECTORY` (default `data/chroma`). `GEMINI_MODEL` defaults to `gemini-flash-lite-latest` and can be changed if your account supports another model. `GROQ_MODEL` defaults to `openai/gpt-oss-20b`. At least one configured LLM provider key is needed for RAG answers and Text-to-SQL; upload, preview, profiling, graph, and relationship APIs do not require an LLM key. Spreadsheet uploads accept `.csv`, legacy Excel `.xls`, and `.xlsx` files.
 
 The `.venv` directory is ignored by Git. If it does not exist, create it with `py -m venv .venv` before installing dependencies. Dependency versions are listed in `requirements.txt`.
 
@@ -175,6 +175,45 @@ provider settings so tests cannot contact or mutate configured Gemini or Neo4j
 instances. Tests that exercise provider code use explicit fake credentials and
 mock clients. Passing these tests verifies mocked behavior, not live Neo4j
 connectivity.
+
+## Docker and AWS deployment
+
+The repository includes a production multi-stage `Dockerfile`. It builds the
+React frontend, installs the FastAPI backend dependencies, runs as a
+non-root user, exposes port `8000`, and publishes `/health` for load-balancer
+or container health checks.
+
+Local container build and run:
+
+```powershell
+Copy-Item .env.example .env
+# Edit .env; do not commit real provider or database credentials.
+docker compose up --build
+```
+
+Open <http://localhost:8000/app/>. The Compose deployment stores SQLite,
+ChromaDB, uploads, and the local Hugging Face embedding cache in named Docker
+volumes.
+
+AWS deployment options:
+
+- **Amazon ECS with Fargate**: use [aws/ecs-fargate.yml](aws/ecs-fargate.yml),
+  push the image to ECR, create a task definition,
+  mount persistent storage for `data/` and the model cache, and attach an
+  Cognito-protected Application Load Balancer targeting `/health`.
+- **AWS App Runner**: deploy the Dockerfile directly or from ECR and configure
+  environment variables through App Runner. Use an external persistent service
+  or RDS if data must survive container replacement.
+- **EC2**: run `docker compose up -d`, place Nginx or AWS ALB in front for TLS,
+  restrict SSH and application ports, and back up the Docker volumes.
+
+Set `PORT=8000`, `CHROMA_PERSIST_DIRECTORY=/app/data/chroma`, and
+`CORS_ALLOW_ORIGINS` to the exact public frontend origins. Put API keys in AWS
+Secrets Manager or ECS/App Runner environment secret injection; never bake
+them into an image or commit `.env`. The provided ECS Fargate stack uses Cognito
+for ALB authentication, RDS PostgreSQL for application persistence, and EFS for
+ChromaDB and embedding-cache persistence. Follow [aws/README.md](aws/README.md)
+to deploy it in `ap-south-1`.
 
 Run the React/Vite checks from the repository root:
 

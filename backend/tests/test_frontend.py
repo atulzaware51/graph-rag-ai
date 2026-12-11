@@ -8,20 +8,19 @@ client = TestClient(app)
 
 def test_frontend_and_static_assets_are_served():
     page = client.get("/app/")
-    script = client.get("/app/app.js")
-    styles = client.get("/app/styles.css")
 
     assert page.status_code == 200
-    assert "GraphSheet AI" in page.text
-    assert 'id="analyst-datasets"' in page.text
-    assert 'id="analyst-history"' in page.text
-    assert "Generate SQL analysis" in page.text
-    assert 'id="sql-form"' not in page.text
-    assert script.status_code == 200
-    assert "loadDatasets" in script.text
-    assert '"sql-analysis"' in script.text
-    assert "/sql-relationships/" in script.text
-    assert styles.status_code == 200
+    assert '<div id="root"></div>' in page.text
+
+    asset_links = [
+        link
+        for link in page.text.replace('"', "'").split("'")
+        if link.startswith("/app/assets/")
+    ]
+    assert asset_links
+
+    for asset_link in asset_links:
+        assert client.get(asset_link).status_code == 200
 
 
 def test_api_root_contract_is_preserved():

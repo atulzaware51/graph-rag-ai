@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 from backend.app.api import conversations as conversations_api
 from backend.app.main import app
 from backend.app.services.conversation_store import (
+    ConversationStoreError,
     create_conversation,
     get_conversation_graph,
     record_message,
@@ -110,6 +111,51 @@ def test_conversation_graph_endpoint_returns_persisted_chat_history(
     graph = response.json()["graph"]
     assert any(node["type"] == "Message" for node in graph["nodes"])
     assert any(edge["type"] == "HAS_MESSAGE" for edge in graph["edges"])
+
+
+def test_conversation_graph_clears_stale_dataset_selection(monkeypatch):
+    def stale_selection(_dataset_ids):
+        raise ConversationStoreError(
+            "One or more selected datasets do not exist."
+        )
+
+    monkeypatch.setattr(
+        conversations_api,
+        "get_conversation",
+        lambda _conversation_id: {
+            "selected_dataset_ids": ["dataset_abc"],
+            "events": [],
+        },
+    )
+    monkeypatch.setattr(
+        conversations_api,
+        "validate_dataset_ids",
+        stale_selection,
+    )
+    monkeypatch.setattr(
+        conversations_api,
+        "set_conversation_datasets",
+        lambda _conversation_id, _dataset_ids: {"selected_dataset_ids": []},
+    )
+    monkeypatch.setattr(
+        conversations_api,
+        "get_conversation_graph",
+        lambda _conversation_id: {
+            "nodes": [],
+            "edges": [],
+        },
+    )
+    monkeypatch.setattr(
+        conversations_api,
+        "build_graph_for_scope",
+        lambda *_args, **_kwargs: {"nodes": [], "edges": []},
+    )
+
+    response = client.get(f"/conversations/{'a' * 32}/graph")
+
+    assert response.status_code == 200
+    assert response.json()["graph"]["nodes"] == []
+    assert response.json()["graph"]["edges"] == []
 
 
 def test_conversation_dataset_endpoint_rejects_more_than_five(

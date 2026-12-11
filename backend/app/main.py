@@ -6,9 +6,10 @@ from pathlib import Path
 import sqlite3
 
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, Request, HTTPException, status
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse
+import os
 
 # Import the documents endpoint router from the application's API module
 from backend.app.api.documents import router as documents_router
@@ -52,6 +53,11 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
+        *[
+            origin.strip()
+            for origin in os.getenv("CORS_ALLOW_ORIGINS", "").split(",")
+            if origin.strip()
+        ],
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ],
@@ -59,6 +65,20 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    """Add conservative browser security headers to API and frontend responses."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Permissions-Policy",
+        "camera=(), microphone=(), geolocation=()",
+    )
+    return response
 
 
 # Attach the documents router and its associated endpoints to the main FastAPI app
@@ -152,11 +172,8 @@ def neo4j_readiness():
         return neo4j_unavailable_response(exc)
 
 
-app.mount(
-    "/app",
-    StaticFiles(
-        directory=Path(__file__).parent / "static",
-        html=True,
-    ),
-    name="frontend",
-)
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
+BACKEND_STATIC = Path(__file__).parent / "static"
+FRONTEND_DIRECTORY = FRONTEND_DIST if FRONTEND_DIST.is_dir() else BACKEND_STATIC
+app.mount("/app", StaticFiles(directory=FRONTEND_DIRECTORY, html=True), name="frontend")

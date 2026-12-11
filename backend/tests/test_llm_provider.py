@@ -199,13 +199,13 @@ def test_provider_diagnostics_never_include_api_keys(monkeypatch):
     assert diagnostics == [
         {
             "provider": "gemini",
-            "model": "gemini-2.5-flash",
+            "model": "gemini-flash-lite-latest",
             "configured": True,
             "status": "configured",
         },
         {
             "provider": "groq",
-            "model": "llama-3.3-70b-versatile",
+            "model": "openai/gpt-oss-20b",
             "configured": False,
             "status": "missing_api_key",
         },
@@ -269,7 +269,7 @@ def test_gemini_rate_limit_or_outage_falls_back_to_groq(
     assert len(gemini_attempts) == llm_provider.MAX_ATTEMPTS_PER_PROVIDER
     assert requests[0][0] == llm_provider.OPENAI_COMPATIBLE_ENDPOINTS["groq"]
     assert requests[0][1]["Authorization"] == "Bearer groq-key"
-    assert requests[0][2]["model"] == "llama-3.3-70b-versatile"
+    assert requests[0][2]["model"] == "openai/gpt-oss-20b"
     assert requests[0][3] == llm_provider.REQUEST_TIMEOUT_SECONDS
 
 

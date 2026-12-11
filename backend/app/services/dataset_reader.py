@@ -41,6 +41,16 @@ def list_datasets(
             # Configure rows to be returned as dictionary-accessible Row objects
             connection.row_factory = sqlite3.Row
 
+            datasets_table = connection.execute(
+                """
+                SELECT 1
+                FROM sqlite_master
+                WHERE type = 'table' AND name = 'datasets'
+                """
+            ).fetchone()
+            if datasets_table is None:
+                return []
+
             # Query all datasets from the database sorted by creation timestamp (newest first)
             try:
                 rows = connection.execute(

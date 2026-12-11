@@ -1,4 +1,6 @@
 
+import sqlite3
+
 import pytest
 
 from backend.app.services.dataset_reader import (
@@ -71,3 +73,13 @@ def test_list_datasets_returns_empty_for_missing_database(tmp_path):
     result = list_datasets(tmp_path / "missing.db")
 
     assert result == []
+
+
+def test_list_datasets_returns_empty_when_conversations_create_database_first(tmp_path):
+    database_path = tmp_path / "conversation-only.db"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            "CREATE TABLE conversations (conversation_id TEXT PRIMARY KEY)"
+        )
+
+    assert list_datasets(database_path) == []

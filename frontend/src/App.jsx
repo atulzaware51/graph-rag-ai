@@ -1,2429 +1,1484 @@
-// Coordinate the main workspace: dataset upload, persistent chats, and analyst views.
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import KnowledgeGraph from './components/KnowledgeGraph'
-import OverviewGraphs from './components/OverviewGraphs'
-import ChatContextPanel from './components/ChatContextPanel'
-import HighlightedSQL from './components/HighlightedSQL'
-import StructuredAnswer from './components/StructuredAnswer'
-import SQLAnalysisResults from './components/SQLAnalysisResults'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import './components/ChatWorkspace.css'
-
 import {
-  getDatasets,
-  getConversations,
-  getConversation,
+  Activity,
+  ArrowRight,
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Code2,
+  Copy,
+  Database,
+  FileSpreadsheet,
+  GitBranch,
+  LayoutDashboard,
+  Menu,
+  MessageSquareText,
+  Network,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Settings,
+  Sparkles,
+  Table2,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react'
+import SQLAnalysisResults from './components/SQLAnalysisResults'
+import StructuredAnswer from './components/StructuredAnswer'
+import './components/ChatWorkspace.css'
+import {
+  addConversationMessage,
+  analyzeConversationSQL,
+  askConversation,
+  checkHealth,
   createConversation,
   deleteConversation,
-  addConversationMessage,
-  addConversationEvent,
-  updateConversationDatasets,
-  askConversation,
-  analyzeConversationSQL,
-  approveConversationSQLRelationship,
-  checkHealth,
-  uploadDataset,
   deleteDataset,
+  approveConversationSQLRelationship,
+  getConversation,
+  getConversations,
+  getDatasetPreview,
+  getDatasetSchema,
+  getDatasets,
+  getKnowledgeGraph,
+  updateConversationDatasets,
+  uploadDataset,
 } from './services/api'
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  LoadingState,
+  MetricCard,
+  PageHeading,
+} from './components/ui'
 
-import './App.css'
-
-const navigation = [
-  {
-    section: 'WORKSPACE',
-    items: [
-      { id: 'overview', icon: '◫', label: 'Overview' },
-      { id: 'datasets', icon: '▤', label: 'Datasets' },
-      { id: 'analyst', icon: '✳', label: 'AI Analyst' },
-      { id: 'knowledge', icon: '◎', label: 'Knowledge Graph' },
-    ],
-  },
-  // {
-  //   section: 'PREFERENCES',
-  //   items: [{ id: 'settings', icon: '⚙', label: 'Settings' }],
-  // },
-]
-
-// Describe the feature cards shown when users first enter the workspace.
-const features = [
-  {
-    icon: '▤',
-    title: 'Explore datasets',
-    text: 'Upload spreadsheets and inspect their structure.',
-    target: 'datasets',
-  },
-  {
-    icon: '✳',
-    title: 'Ask your data',
-    text: 'Get AI-assisted answers grounded in your data.',
-    target: 'analyst',
-  },
-  {
-    icon: '⌘',
-    title: 'Analyze with SQL',
-    text: 'Generate multiple safe SQL result tables from a natural-language request.',
-    target: 'analyst',
-  },
-  {
-    icon: '◎',
-    title: 'Explore relationships',
-    text: 'Discover connections in your knowledge graph.',
-    target: 'knowledge',
-  },
-]
-
-
+const KnowledgeGraph = lazy(() => import('./components/KnowledgeGraph'))
 
 const CHAT_STORAGE_KEY = 'graphsheet-ai-chat-sessions'
-const EMPTY_SOURCES = []
+const ACCEPTED_EXTENSIONS = ['.csv', '.xls', '.xlsx']
+const MAX_FILE_SIZE = 10 * 1024 * 1024
 
-function createChatSession() {
-  // Give client-side chat state a complete shape before server persistence begins.
-  const now = new Date().toISOString()
+const navigation = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'datasets', label: 'Datasets', icon: Database },
+  { id: 'analyst', label: 'AI Analyst', icon: Sparkles },
+  { id: 'sql', label: 'SQL Studio', icon: Code2 },
+  { id: 'knowledge', label: 'Knowledge Graph', icon: Network },
+  { id: 'settings', label: 'Settings', icon: Settings },
+]
 
-  return {
-    id: crypto.randomUUID(),
-    title: 'New chat',
-    createdAt: now,
-    updatedAt: now,
-    messages: [],
-    uploads: [],
-    graphQueries: [],
-    selectedDatasetIds: [],
-    datasetId: null,
-  }
+const pageCopy = {
+  overview: {
+    title: 'Overview',
+    description: 'A clear view of your data workspace.',
+  },
+  datasets: {
+    title: 'Datasets',
+    description: 'Upload, inspect, and manage your spreadsheets.',
+  },
+  analyst: {
+    title: 'AI Analyst',
+    description: 'Ask questions grounded in your selected datasets.',
+  },
+  sql: {
+    title: 'SQL Studio',
+    description: 'Generate and safely run SQL analysis against selected data.',
+  },
+  knowledge: {
+    title: 'Knowledge Graph',
+    description: 'Explore dataset entities and their relationships.',
+  },
+  settings: {
+    title: 'Settings',
+    description: 'Workspace status and supported configuration.',
+  },
 }
 
-function loadChatSessions() {
-  // Restore older browser-cached chats so they can be migrated into the API store.
+function formatNumber(value) {
+  return new Intl.NumberFormat().format(Number(value) || 0)
+}
+
+function formatDate(value) {
+  if (!value) return 'Date unavailable'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? 'Date unavailable'
+    : date.toLocaleDateString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      })
+}
+
+function getDatasetLabel(dataset) {
+  return [
+    dataset?.original_filename || 'Uploaded spreadsheet',
+    dataset?.sheet_name || dataset?.sheet,
+  ].filter(Boolean).join(' · ')
+}
+
+function getLegacyChats() {
   try {
     const saved = localStorage.getItem(CHAT_STORAGE_KEY)
-
-    if (!saved) {
-      return [createChatSession()]
-    }
-
-    const parsed = JSON.parse(saved)
-
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      return [createChatSession()]
-    }
-
-    return parsed
+    const parsed = saved ? JSON.parse(saved) : []
+    return Array.isArray(parsed) ? parsed : []
   } catch {
-    return [createChatSession()]
+    return []
   }
 }
 
 function conversationToChat(conversation) {
-  // Convert API events back to the UI model, joining stored result references to SQL events.
-  const events = conversation.events || []
-  const selectedDatasetIds = conversation.selected_dataset_ids || (
-    conversation.dataset_id ? [conversation.dataset_id] : []
-  )
-  const resultsByQueryId = new Map(
-    events
-      .filter((event) => event.event_type === 'result_reference')
-      .map((event) => [event.metadata?.query_id, event.metadata || {}])
-      .filter(([queryId]) => queryId),
-  )
-  const uploads = events
-    .filter((event) => event.event_type === 'upload')
-    .map((event) => ({
-      ...event.metadata,
-      upload_id: event.metadata?.upload_id || event.event_id,
-      uploaded_at: event.created_at,
-    }))
-  const graphQueries = events
-    .filter((event) => event.event_type === 'sql')
-    .map((event) => ({
-      ...event.metadata,
-      ...(resultsByQueryId.get(event.event_id) || {}),
-      query_id: event.event_id,
-      sql: event.metadata?.sql || '',
-      question: event.metadata?.question || '',
-      executed_at: event.created_at,
-    }))
+  const events = Array.isArray(conversation.events) ? conversation.events : []
+  const selectedDatasetIds = conversation.selected_dataset_ids
+    || (conversation.dataset_id ? [conversation.dataset_id] : [])
+  const messages = events.flatMap((event) => {
+    const metadata = event.metadata || {}
+    if (event.event_type === 'message') {
+      const response = metadata.response || {}
+      return [{
+        id: event.event_id,
+        role: event.actor,
+        content: event.message || '',
+        createdAt: event.created_at,
+        question: metadata.question || response.question || '',
+        status: metadata.status || 'success',
+        sources: metadata.sources || response.sources || [],
+        structuredAnswer: response.structured_answer || null,
+        sql: response.sql || null,
+        sqlResult: response.sql_result || null,
+        sqlAnalysis: metadata.sql_analysis || response.sql_analysis || null,
+        graphWarning: response.graph_warning || '',
+      }]
+    }
+
+    if (
+      event.event_type === 'sql_studio_analysis'
+      && metadata.surface === 'sql_studio'
+      && metadata.analysis
+    ) {
+      return [{
+        id: event.event_id,
+        role: 'assistant',
+        intent: 'sql_analysis',
+        content: metadata.analysis.clarification
+          || `${metadata.analysis.analysis_title || 'SQL analysis'} completed.`,
+        question: metadata.analysis.original_prompt || '',
+        sqlAnalysis: metadata.analysis,
+        createdAt: event.created_at,
+      }]
+    }
+    return []
+  })
 
   return {
     id: conversation.conversation_id,
     title: conversation.title || 'New chat',
     createdAt: conversation.created_at,
     updatedAt: conversation.updated_at,
-    datasetId: selectedDatasetIds[0] || null,
     selectedDatasetIds,
-    messages: events.flatMap((event) => {
-      if (event.event_type === 'message') {
-        return [{
-          id: event.event_id,
-          role: event.actor,
-          content: event.message || '',
-          intent: event.metadata?.intent,
-          question: event.metadata?.question || '',
-          requestId: event.metadata?.request_id,
-          sources: event.metadata?.sources || [],
-          structuredAnswer: event.metadata?.response?.structured_answer || null,
-          sql: event.metadata?.response?.sql || null,
-          sqlResult: event.metadata?.response?.sql_result || null,
-          sqlSources: event.metadata?.response?.sql_sources || [],
-          sqlAnalysis:
-            event.metadata?.sql_analysis
-            || event.metadata?.response?.sql_analysis
-            || null,
-          sqlMode: event.metadata?.mode || 'analysis',
-          graphWarning: event.metadata?.response?.graph_warning,
-          status: event.metadata?.status || 'success',
-          createdAt: event.created_at,
-        }]
-      }
-
-      if (
-        event.event_type === 'sql_studio_prompt'
-        && event.metadata?.surface === 'sql_studio'
-      ) {
-        return [{
-          id: event.event_id,
-          role: 'user',
-          intent: 'sql_analysis',
-          content: event.message || '',
-          question: event.message || '',
-          createdAt: event.created_at,
-        }]
-      }
-
-      if (
-        event.event_type === 'sql_studio_analysis'
-        && event.metadata?.surface === 'sql_studio'
-        && event.metadata?.analysis
-      ) {
-        const analysis = event.metadata.analysis
-        return [{
-          id: event.event_id,
-          role: 'assistant',
-          intent: 'sql_analysis',
-          content: analysis.clarification
-            || `${analysis.analysis_title || 'SQL analysis'}: ${analysis.queries?.length || 0} result tables generated.`,
-          question: analysis.original_prompt || '',
-          sqlAnalysis: analysis,
-          status: analysis.status || 'success',
-          createdAt: event.created_at,
-        }]
-      }
-
-      if (event.event_type === 'sql') {
-        const result = resultsByQueryId.get(event.event_id)
-        const failed = event.metadata?.status === 'failed'
-        return [{
-          id: event.event_id,
-          role: 'assistant',
-          intent: 'sql',
-          content: failed
-            ? event.message || 'SQL analysis failed.'
-            : `SQL generated and executed. ${result?.row_count ?? 0} rows returned.`,
-          sql: event.metadata?.sql || '',
-          sqlResult: result
-            ? {
-                columns: result.columns || [],
-                rows: result.rows || [],
-                rowCount: result.row_count ?? result.rows?.length ?? 0,
-              }
-            : null,
-          question: event.metadata?.question || '',
-          status: failed ? 'failed' : 'success',
-          createdAt: event.created_at,
-        }]
-      }
-
-      return []
-    }),
-    uploads,
-    graphQueries,
+    messages,
   }
 }
-const MAX_FILE_SIZE = 10 * 1024 * 1024
-const ACCEPTED_EXTENSIONS = ['.csv', '.xls', '.xlsx']
 
-function formatNumber(value) {
-  // Use locale-aware formatting for row counts and other displayed totals.
-  return (Number(value) || 0).toLocaleString()
-}
+function Table({ columns, rows, emptyMessage = 'No rows to display.' }) {
+  if (!columns.length || !rows.length) {
+    return (
+      <p className="px-4 py-8 text-center text-sm text-slate-500">
+        {emptyMessage}
+      </p>
+    )
+  }
 
-function getDatasetsForChat(chat, datasets) {
-  // Resolve a chat's selected IDs to the current dataset records.
-  const datasetIds = chat?.selectedDatasetIds || (
-    chat?.datasetId ? [chat.datasetId] : []
+  return (
+    <div className="max-w-full overflow-auto">
+      <table className="w-full min-w-[560px] border-collapse text-left text-sm">
+        <thead className="sticky top-0 bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
+          <tr>
+            {columns.map((column) => (
+              <th className="border-b border-slate-200 px-4 py-3" key={column}>
+                {column}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100">
+          {rows.map((row, rowIndex) => (
+            <tr className="hover:bg-slate-50" key={row.id || rowIndex}>
+              {columns.map((column) => {
+                const value = row[column]
+                return (
+                  <td
+                    className="max-w-sm px-4 py-3 align-top text-slate-700"
+                    key={column}
+                    title={value == null ? '' : String(value)}
+                  >
+                    {value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value)}
+                  </td>
+                )
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
-  return datasetIds
-    .map((datasetId) => datasets.find(
-      (dataset) => dataset.dataset_id === datasetId,
-    ))
-    .filter(Boolean)
-}
-
-function getFileExtension(filename) {
-  // Normalize the suffix so upload validation is case-insensitive.
-  return filename.slice(filename.lastIndexOf('.')).toLowerCase()
-}
-
-function getSpreadsheetIcon(filename = '') {
-  // Choose a compact icon by spreadsheet format for dataset lists.
-  const extension = getFileExtension(filename)
-
-  if (extension === '.xlsx' || extension === '.xls') {
-    return '▦'
-  }
-
-  if (extension === '.csv') {
-    return '▤'
-  }
-
-  return '▧'
-}
-
-function truncateTableName(name = '', maxLength = 24) {
-  // Keep long generated table names readable without losing their identifying ends.
-  if (name.length <= maxLength) return name
-
-  const startLength = Math.floor((maxLength - 3) / 2)
-  const endLength = maxLength - 3 - startLength
-
-  return `${name.slice(0, startLength)}...${name.slice(-endLength)}`
 }
 
 function App() {
-  // Own application-wide UI state and connect views to the backend services.
- const [chatSessions, setChatSessions] = useState(loadChatSessions)
-
-const [activeChatId, setActiveChatId] = useState(
-  () => loadChatSessions()[0]?.id
-)
-const [contextPanelOpen, setContextPanelOpen] = useState(true)
-const [copiedTableName, setCopiedTableName] = useState('')
-const [datasetToDelete, setDatasetToDelete] = useState(null)
-const [datasetDeleteLoading, setDatasetDeleteLoading] = useState(false)
-const [chatInput, setChatInput] = useState('')
-const [chatLoading, setChatLoading] = useState(false)
-const [chatError, setChatError] = useState('')
-const [chatRetry, setChatRetry] = useState(null)
-const activeChatRequestRef = useRef(null)
-const [sqlLoading, setSqlLoading] = useState(false)
-const [sqlLoadingMode, setSqlLoadingMode] = useState('analysis')
-const [datasetSearch, setDatasetSearch] = useState('')
-const [datasetPickerOpen, setDatasetPickerOpen] = useState(false)
-const [sourceToolsOpen, setSourceToolsOpen] = useState(false)
-const [contextTab, setContextTab] = useState('evidence')
-  const [activePage, setActivePage] = useState('analyst')
-  const [question, setQuestion] = useState('')
-  const [datasets, setDatasets] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
+  const [activePage, setActivePage] = useState('overview')
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [apiStatus, setApiStatus] = useState('checking')
-  const [error, setError] = useState('')
-
+  const [health, setHealth] = useState(null)
+  const [datasets, setDatasets] = useState([])
+  const [datasetsLoading, setDatasetsLoading] = useState(true)
+  const [datasetsError, setDatasetsError] = useState('')
+  const [graph, setGraph] = useState({
+    nodes: [],
+    edges: [],
+    nodeCount: 0,
+    edgeCount: 0,
+  })
+  const [graphLoading, setGraphLoading] = useState(true)
+  const [graphError, setGraphError] = useState('')
+  const [chats, setChats] = useState([])
+  const [activeChatId, setActiveChatId] = useState('')
+  const [chatsLoading, setChatsLoading] = useState(true)
+  const [chatsLoaded, setChatsLoaded] = useState(false)
+  const [chatError, setChatError] = useState('')
+  const [question, setQuestion] = useState('')
+  const [chatLoading, setChatLoading] = useState(false)
+  const [chatInputError, setChatInputError] = useState('')
+  const [sqlPrompt, setSqlPrompt] = useState('')
+  const [sqlLoading, setSqlLoading] = useState(false)
+  const [sqlError, setSqlError] = useState('')
+  const [sqlAnalysis, setSqlAnalysis] = useState(null)
+  const [datasetSearch, setDatasetSearch] = useState('')
   const [selectedFile, setSelectedFile] = useState(null)
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState(0)
   const [uploadError, setUploadError] = useState('')
   const [uploadSuccess, setUploadSuccess] = useState('')
+  const [datasetDetails, setDatasetDetails] = useState(null)
   const [deletingDatasetId, setDeletingDatasetId] = useState('')
-  const [datasetDeleteError, setDatasetDeleteError] = useState('')
+  const [datasetActionError, setDatasetActionError] = useState('')
+  const [dragActive, setDragActive] = useState(false)
   const fileInputRef = useRef(null)
   const chatMessagesRef = useRef(null)
-  const shouldAutoScrollRef = useRef(true)
+  const activeRequestRef = useRef(null)
 
   const loadDatasets = useCallback(async (showLoading = true) => {
-    // Keep initial loading and user-triggered refresh indicators distinct.
-    if (showLoading) {
-      setLoading(true)
-    } else {
-      setRefreshing(true)
-    }
-
-    setError('')
-
+    if (showLoading) setDatasetsLoading(true)
+    setDatasetsError('')
     try {
-      const datasetList = await getDatasets()
-      setDatasets(datasetList)
+      const result = await getDatasets()
+      setDatasets(result)
       setApiStatus('connected')
-      return true
-    } catch (err) {
+      return result
+    } catch (error) {
+      setDatasetsError(error.message || 'Unable to load datasets.')
       setApiStatus('disconnected')
-      setError(err.message || 'Unable to load datasets.')
-      return false
+      return null
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      setDatasetsLoading(false)
     }
   }, [])
 
-  useEffect(() => {
-    let cancelled = false
-
-    async function initializeDashboard() {
-      // Check API readiness first, then fetch datasets only while this view is mounted.
-      try {
-        const health = await checkHealth()
-
-        if (cancelled) return
-
-        setApiStatus(
-          health.status === 'healthy' ? 'connected' : 'disconnected',
-        )
-      } catch {
-        if (!cancelled) setApiStatus('disconnected')
-      }
-
-      if (!cancelled) {
-        await loadDatasets(true)
-      }
-    }
-
-    initializeDashboard()
-
-    return () => {
-      cancelled = true
-    }
-  }, [loadDatasets])
-
-  useEffect(() => {
-    let cancelled = false
-
-    async function loadPersistentChats() {
-      // Restore server conversations and migrate any legacy browser-only sessions.
-      try {
-        const legacyChats = loadChatSessions()
-        let conversations = await getConversations()
-        const knownIds = new Set(
-          conversations.map((conversation) => conversation.conversation_id),
-        )
-        const availableDatasets = await getDatasets()
-        const availableDatasetIds = new Set(
-          availableDatasets.map((dataset) => dataset.dataset_id),
-        )
-
-        for (const legacyChat of legacyChats) {
-          if (knownIds.has(legacyChat.id)) continue
-
-          const created = await createConversation(
-            legacyChat.title || 'New chat',
-            legacyChat.id,
-          )
-          knownIds.add(created.conversation_id)
-
-          const legacySelection = legacyChat.selectedDatasetIds ||
-            (legacyChat.datasetId ? [legacyChat.datasetId] : [])
-          const selectedDatasetIds = legacySelection
-            .filter((datasetId) => availableDatasetIds.has(datasetId))
-            .slice(0, 5)
-          if (selectedDatasetIds.length) {
-            await updateConversationDatasets(
-              created.conversation_id,
-              selectedDatasetIds,
-            )
-          }
-
-          for (const upload of legacyChat.uploads || []) {
-            if (!availableDatasetIds.has(upload.dataset_id)) continue
-            await addConversationEvent(
-              created.conversation_id,
-              'upload',
-              upload.filename || 'Uploaded spreadsheet',
-              upload,
-            )
-          }
-          for (const message of legacyChat.messages || []) {
-            await addConversationMessage(
-              created.conversation_id,
-              message.role || 'user',
-              message.content || '',
-              { legacy_message_id: message.id },
-            )
-          }
-          for (const query of legacyChat.graphQueries || []) {
-            const queryEvent = await addConversationEvent(
-              created.conversation_id,
-              'sql',
-              'Generated SQL',
-              {
-                ...query,
-                dataset_id: query.dataset_id,
-                question: query.question,
-                sql: query.sql,
-              },
-            )
-            await addConversationEvent(
-              created.conversation_id,
-              'execution',
-              'SQL execution completed',
-              {
-                query_id: queryEvent.event.event_id,
-                status: 'success',
-              },
-            )
-            await addConversationEvent(
-              created.conversation_id,
-              'result_reference',
-              `Query returned ${query.row_count || 0} rows`,
-              {
-                ...query,
-                query_id: queryEvent.event.event_id,
-                result_reference: `result:${queryEvent.event.event_id}`,
-              },
-            )
-          }
-        }
-
-        conversations = await getConversations()
-        const loadedChats = await Promise.all(
-          conversations.map((item) => getConversation(item.conversation_id)),
-        )
-
-        if (cancelled) return
-        const nextChats = loadedChats.map(conversationToChat)
-        setChatSessions(nextChats)
-        setActiveChatId((current) =>
-          nextChats.some((chat) => chat.id === current)
-            ? current
-            : nextChats[0]?.id,
-        )
-      } catch (err) {
-        if (!cancelled) {
-          setChatError(
-            err.message || 'Unable to load persistent chat history.',
-          )
-        }
-      }
-    }
-
-    loadPersistentChats()
-    return () => {
-      cancelled = true
-    }
-  }, [])
-
-  const pageNames = {
-    overview: 'Overview',
-    datasets: 'Datasets',
-    analyst: 'AI Analyst',
-    knowledge: 'Knowledge Graph',
-    settings: 'Settings',
-  }
-
-
-
-  // 
-  // Save chat history locally whenever a session changes.
-useEffect(() => {
-  try {
-    localStorage.setItem(
-      CHAT_STORAGE_KEY,
-      JSON.stringify(chatSessions),
-    )
-  } catch (err) {
-    console.error('Unable to save chat history:', err)
-  }
-}, [chatSessions])
-
-// Find the currently selected chat.
-const activeChat =
-  chatSessions.find((chat) => chat.id === activeChatId) ??
-  chatSessions[0]
-useEffect(() => {
-  if (!shouldAutoScrollRef.current || !chatMessagesRef.current) return
-  chatMessagesRef.current.scrollTop = chatMessagesRef.current.scrollHeight
-}, [
-  activeChat?.id,
-  activeChat?.messages?.length,
-  chatLoading,
-  sqlLoading,
-])
-const activeChatDatasets = useMemo(
-  () => getDatasetsForChat(activeChat, datasets),
-  [activeChat, datasets],
-)
-const filteredDatasets = useMemo(() => {
-  const search = datasetSearch.trim().toLowerCase()
-  if (!search) return datasets
-  return datasets.filter((dataset) => [
-    dataset.original_filename,
-    dataset.sheet_name,
-    dataset.sheet,
-    dataset.table_name,
-  ].some((value) => (
-    typeof value === 'string' && value.toLowerCase().includes(search)
-  )))
-}, [datasetSearch, datasets])
-const latestAnswerMessage = [...(activeChat?.messages || [])]
-  .reverse()
-  .find((message) => message.role === 'assistant' && Array.isArray(message.sources))
-const latestSQLQuery = activeChat?.graphQueries?.at(-1)
-const evidenceQuestion = latestAnswerMessage?.question
-  || [...(activeChat?.messages || [])]
-    .reverse()
-    .find((message) => message.role === 'user')?.content
-  || ''
-
-// Update a single chat without changing other sessions.
-function updateChat(chatId, updater) {
-  setChatSessions((current) =>
-    current.map((chat) =>
-      chat.id === chatId
-        ? updater(chat)
-        : chat,
-    ),
-  )
-}
-
-// Start a fresh conversation.
-async function createNewChat() {
-  // Persist the new conversation and carry forward only still-existing selected sheets.
-  let newChat
-  try {
-    const persistedChat = await createConversation()
-    newChat = conversationToChat(persistedChat)
-    const selectedDatasetIds = (activeChat?.selectedDatasetIds || []).filter(
-      (datasetId) => datasets.some((dataset) => dataset.dataset_id === datasetId),
-    )
-    if (selectedDatasetIds.length) {
-      const selection = await updateConversationDatasets(
-        newChat.id,
-        selectedDatasetIds,
-      )
-      newChat = conversationToChat(selection.conversation)
-    }
-  } catch (err) {
-    setChatError(err.message || 'Unable to create a persistent chat.')
-    return
-  }
-
-  setChatSessions((current) => [
-    newChat,
-    ...current,
-  ])
-
-  shouldAutoScrollRef.current = true
-  setActiveChatId(newChat.id)
-  setChatInput('')
-  setChatError('')
-  setActivePage('analyst')
-}
-
-async function deleteChatSession(chatId) {
-  // Require confirmation, delete on the server, then update local chat selection.
-  const chat = chatSessions.find((item) => item.id === chatId)
-  if (!chat || !window.confirm(`Delete "${chat.title || 'New chat'}" and its chat history?`)) {
-    return
-  }
-
-  try {
-    await deleteConversation(chatId)
-  } catch (err) {
-    setChatError(err.message || 'Unable to delete this chat.')
-    return
-  }
-
-  const remainingChats = chatSessions.filter((item) => item.id !== chatId)
-  try {
-    localStorage.setItem(
-      CHAT_STORAGE_KEY,
-      JSON.stringify(remainingChats),
-    )
-  } catch (err) {
-    setChatError(
-      `Chat was deleted, but the local history cache could not be updated: ${err.message}`,
-    )
-  }
-  setChatSessions(remainingChats)
-  if (activeChatId === chatId) {
-    if (remainingChats.length) {
-      setActiveChatId(remainingChats[0].id)
-    } else {
-      setActiveChatId('')
-      await createNewChat()
-    }
-    setChatInput('')
-    setChatError('')
-  }
-}
-
-async function deleteDatasetAndRelatedData(dataset) {
-  // Remove the dataset through the API and discard chats that depended on it.
-  const filename = dataset.original_filename || 'this dataset'
-  if (
-    !window.confirm(
-      `Delete "${filename}" and its graph, related chats, queries, and stored data? This cannot be undone.`,
-    )
-  ) {
-    return
-  }
-
-  setDeletingDatasetId(dataset.dataset_id)
-  setDatasetDeleteError('')
-
-  try {
-    await deleteDataset(dataset.dataset_id)
-
-    const relatedChatIds = new Set(
-      chatSessions
-        .filter(
-          (chat) =>
-            chat.datasetId === dataset.dataset_id ||
-            (chat.selectedDatasetIds || []).includes(dataset.dataset_id) ||
-            (chat.uploads || []).some(
-              (upload) => upload.dataset_id === dataset.dataset_id,
-            ) ||
-            (chat.graphQueries || []).some(
-              (query) => query.dataset_id === dataset.dataset_id,
-            ),
-        )
-        .map((chat) => chat.id),
-    )
-    const remainingChats = chatSessions.filter(
-      (chat) => !relatedChatIds.has(chat.id),
-    )
-    setChatSessions(remainingChats)
-    if (relatedChatIds.has(activeChatId)) {
-      setChatInput('')
-      setChatError('')
-      if (remainingChats.length) {
-        setActiveChatId(remainingChats[0].id)
-      } else {
-        setActiveChatId('')
-        await createNewChat()
-      }
-    }
-
-    await loadDatasets(false)
-  } catch (err) {
-    setDatasetDeleteError(
-      err.message || `Could not delete ${filename}.`,
-    )
-  } finally {
-    setDeletingDatasetId('')
-  }
-}
-
-// Add a message to a specific conversation.
-function appendChatMessage(chatId, message) {
-  const messageList = chatMessagesRef.current
-  shouldAutoScrollRef.current = !messageList
-    || messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 100
-  updateChat(chatId, (chat) => {
-    const messages = [...chat.messages, message]
-
-    const firstUserMessage = messages.find(
-      (item) => item.role === 'user',
-    )
-
-    return {
-      ...chat,
-      messages,
-      title:
-        chat.title === 'New chat' && firstUserMessage
-          ? firstUserMessage.content.slice(0, 48)
-          : chat.title,
-      updatedAt: new Date().toISOString(),
-    }
-  })
-}
-
-async function saveChatDatasetSelection(datasetId, selected) {
-  // Save sheet selection to the conversation and enforce the five-sheet limit.
-  if (!activeChat) return
-  const currentIds = activeChat.selectedDatasetIds || []
-  const nextIds = selected
-    ? [...currentIds, datasetId]
-    : currentIds.filter((item) => item !== datasetId)
-
-  if (nextIds.length > 5) {
-    setChatError('A chat can use at most five sheets.')
-    return
-  }
-
-  try {
-    await updateConversationDatasets(activeChat.id, nextIds)
-    updateChat(activeChat.id, (chat) => ({
-      ...chat,
-      datasetId: nextIds[0] || null,
-      selectedDatasetIds: nextIds,
-      updatedAt: new Date().toISOString(),
-    }))
-    setChatError('')
-  } catch (err) {
-    setChatError(err.message || 'Unable to save the selected sheets.')
-  }
-}
-
-// Extract readable text from common API response formats.
-function getResponseText(data) {
-  if (typeof data === 'string') return data
-
-  if (data && typeof data === 'object') {
-    const candidates = [
-      data.answer,
-      data.response,
-      data.message,
-      data.result,
-      data.data?.answer,
-      data.data?.response,
-    ]
-
-    const text = candidates.find(
-      (value) => typeof value === 'string' && value.trim(),
-    )
-
-    if (text) return text
-  }
-
-  return JSON.stringify(data, null, 2)
-}
-
-async function sendChatQuestion(text = chatInput, retryRequestId) {
-  // Persist a user question, request an evidence-grounded answer, and retain retry identity.
-  const query = text.trim()
-
-  if (!query || chatLoading) return
-
-  const chat = activeChat
-
-  if (!chat) {
-    setChatError('Create a chat before asking a question.')
-    return
-  }
-
-  const selectedDatasets = getDatasetsForChat(chat, datasets)
-
-  if (!selectedDatasets.length) {
-    setChatError(
-      'This chat has no associated dataset yet. Upload a spreadsheet and select it for this chat first.',
-    )
-    setActivePage('datasets')
-    return
-  }
-
-  const chatId = chat.id
-  const requestId = retryRequestId || (
-    chatRetry?.chatId === chatId && chatRetry.query === query
-      ? chatRetry.requestId
-      : crypto.randomUUID()
-  )
-  const controller = new AbortController()
-  activeChatRequestRef.current = {
-    controller,
-    chatId,
-    kind: 'answer',
-    query,
-    requestId,
-  }
-
-  setChatInput('')
-  setChatError('')
-  setChatLoading(true)
-
-  if (!chat.messages?.some((message) => (
-    message.role === 'user' && message.requestId === requestId
-  ))) {
-    appendChatMessage(chatId, {
-      id: crypto.randomUUID(),
-      role: 'user',
-      content: query,
-      question: query,
-      requestId,
-      createdAt: new Date().toISOString(),
-    })
-  }
-
-  let answerReceived = false
-  let answer = ''
-  try {
-    const response = await askConversation(
-      chatId,
-      query,
-      5,
-      requestId,
-      controller.signal,
-    )
-    answerReceived = true
-    setChatRetry(null)
-    answer = getResponseText(response)
-    appendChatMessage(chatId, {
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      content: answer,
-      question: response.question || query,
-      requestId,
-      sources: response.sources || [],
-      structuredAnswer: response.structured_answer || null,
-      sql: response.sql || null,
-      sqlResult: response.sql_result || null,
-      sqlSources: response.sql_sources || [],
-      graphRetrieval: response.graph_retrieval || {},
-      graphWarning: response.graph_warning || '',
-      status: response.status || 'success',
-      createdAt: new Date().toISOString(),
-    })
-  } catch (err) {
-    if (controller.signal.aborted) return
-
-    if (answerReceived) {
-      appendChatMessage(chatId, {
-        id: crypto.randomUUID(),
-        role: 'assistant',
-        content: answer,
-        createdAt: new Date().toISOString(),
+  const loadGraphSummary = useCallback(async () => {
+    setGraphError('')
+    setGraphLoading(true)
+    try {
+      const result = await getKnowledgeGraph(5000)
+      setGraph({
+        nodes: result.nodes,
+        edges: result.edges,
+        nodeCount: Number(result.node_count ?? result.nodes.length),
+        edgeCount: Number(result.edge_count ?? result.edges.length),
       })
-      setChatError(
-        `The answer was generated but could not be saved to chat history: ${err.message}`,
+    } catch (error) {
+      setGraph({ nodes: [], edges: [], nodeCount: 0, edgeCount: 0 })
+      setGraphError(error.message || 'Unable to load graph summary.')
+    } finally {
+      setGraphLoading(false)
+    }
+  }, [])
+
+  const refreshConversation = useCallback(async (conversationId) => {
+    const conversation = await getConversation(conversationId)
+    const nextChat = conversationToChat(conversation)
+    setChats((current) => current.map((chat) => (
+      chat.id === conversationId ? nextChat : chat
+    )))
+    return nextChat
+  }, [])
+
+  const loadChats = useCallback(async (availableDatasets = []) => {
+    setChatsLoading(true)
+    setChatError('')
+    try {
+      let summaries = await getConversations()
+      const knownIds = new Set(summaries.map((item) => item.conversation_id))
+      const availableIds = new Set(availableDatasets.map((dataset) => dataset.dataset_id))
+
+      for (const legacyChat of getLegacyChats()) {
+        if (!legacyChat?.id || knownIds.has(legacyChat.id)) continue
+        const created = await createConversation(
+          legacyChat.title || 'New chat',
+          legacyChat.id,
+        )
+        knownIds.add(created.conversation_id)
+        const legacyDatasetId = legacyChat.datasetId
+        if (legacyDatasetId && availableIds.has(legacyDatasetId)) {
+          await updateConversationDatasets(created.conversation_id, [legacyDatasetId])
+        }
+        for (const message of legacyChat.messages || []) {
+          if (!['user', 'assistant'].includes(message.role) || !message.content) continue
+          await addConversationMessage(
+            created.conversation_id,
+            message.role,
+            message.content,
+            { legacy_message_id: message.id },
+          )
+        }
+      }
+
+      summaries = await getConversations()
+      const loaded = await Promise.all(
+        summaries.map((item) => getConversation(item.conversation_id)),
       )
+      const nextChats = loaded.map(conversationToChat)
+      setChats(nextChats)
+      setActiveChatId((current) => (
+        nextChats.some((chat) => chat.id === current)
+          ? current
+          : nextChats[0]?.id || ''
+      ))
+    } catch (error) {
+      setChatError(error.message || 'Unable to load saved conversations.')
+    } finally {
+      setChatsLoading(false)
+      setChatsLoaded(true)
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    async function initialize() {
+      const [healthResult, datasetResult, graphResult] = await Promise.allSettled([
+        checkHealth(),
+        getDatasets(),
+        getKnowledgeGraph(5000),
+      ])
+      if (!active) return
+
+      if (healthResult.status === 'fulfilled') {
+        setHealth(healthResult.value)
+        setApiStatus(healthResult.value.status === 'healthy' ? 'connected' : 'disconnected')
+      } else {
+        setApiStatus('disconnected')
+      }
+      if (datasetResult.status === 'fulfilled') {
+        setDatasets(datasetResult.value)
+        setDatasetsError('')
+      } else {
+        setDatasetsError(datasetResult.reason?.message || 'Unable to load datasets.')
+      }
+      if (graphResult.status === 'fulfilled') {
+        setGraph({
+          nodes: graphResult.value.nodes,
+          edges: graphResult.value.edges,
+          nodeCount: Number(graphResult.value.node_count ?? graphResult.value.nodes.length),
+          edgeCount: Number(graphResult.value.edge_count ?? graphResult.value.edges.length),
+        })
+      } else {
+        setGraphError(graphResult.reason?.message || 'Unable to load graph summary.')
+        setGraph({ nodes: [], edges: [], nodeCount: 0, edgeCount: 0 })
+      }
+      setGraphLoading(false)
+      setDatasetsLoading(false)
+      await loadChats(datasetResult.status === 'fulfilled' ? datasetResult.value : [])
+    }
+    initialize()
+    return () => { active = false }
+  }, [loadChats])
+
+  useEffect(() => {
+    if (!chatsLoaded) return
+    try {
+      localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(chats))
+    } catch (error) {
+      console.error('Unable to cache conversation history:', error)
+    }
+  }, [chats, chatsLoaded])
+
+  useEffect(() => {
+    const container = chatMessagesRef.current
+    if (container) container.scrollTop = container.scrollHeight
+  }, [activeChatId, chats, chatLoading])
+
+  const activeChat = chats.find((chat) => chat.id === activeChatId) || null
+  const activeDatasets = useMemo(() => {
+    const ids = activeChat?.selectedDatasetIds || []
+    return ids.map((id) => datasets.find((dataset) => dataset.dataset_id === id)).filter(Boolean)
+  }, [activeChat, datasets])
+  const filteredDatasets = useMemo(() => {
+    const term = datasetSearch.trim().toLowerCase()
+    if (!term) return datasets
+    return datasets.filter((dataset) => (
+      [dataset.original_filename, dataset.sheet_name, dataset.table_name]
+        .some((value) => String(value || '').toLowerCase().includes(term))
+    ))
+  }, [datasetSearch, datasets])
+  const totalRows = datasets.reduce((total, dataset) => total + (Number(dataset.row_count) || 0), 0)
+  const latestDatasets = [...datasets]
+    .sort((left, right) => new Date(right.created_at || 0) - new Date(left.created_at || 0))
+    .slice(0, 5)
+
+  function navigate(page) {
+    setActivePage(page)
+    setMobileNavOpen(false)
+  }
+
+  async function createNewChat() {
+    setChatError('')
+    try {
+      const conversation = await createConversation()
+      const chat = conversationToChat(conversation)
+      setChats((current) => [chat, ...current])
+      setActiveChatId(chat.id)
+      setChatInputError('')
+      setActivePage('analyst')
+      setMobileNavOpen(false)
+    } catch (error) {
+      setChatError(error.message || 'Unable to create a conversation.')
+    }
+  }
+
+  async function removeChat(chat) {
+    if (!chat || !window.confirm(`Delete “${chat.title || 'New chat'}” and its saved history?`)) return
+    try {
+      await deleteConversation(chat.id)
+      const remaining = chats.filter((item) => item.id !== chat.id)
+      setChats(remaining)
+      if (activeChatId === chat.id) setActiveChatId(remaining[0]?.id || '')
+    } catch (error) {
+      setChatError(error.message || 'Unable to delete this conversation.')
+    }
+  }
+
+  async function setDatasetSelected(datasetId, selected) {
+    if (!activeChat) {
+      setChatInputError('Start a conversation before selecting datasets.')
       return
     }
-
-    const failureMessage =
-      `Request failed: ${err.message || 'Unable to get an answer.'}`
-    setChatRetry({ chatId, query, requestId })
-    setChatInput(query)
-    appendChatMessage(chatId, {
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      content: failureMessage,
-      question: query,
-      requestId,
-      status: 'failed',
-      createdAt: new Date().toISOString(),
-    })
+    const currentIds = activeChat.selectedDatasetIds || []
+    const nextIds = selected
+      ? [...currentIds, datasetId]
+      : currentIds.filter((id) => id !== datasetId)
+    if (nextIds.length > 5) {
+      setChatInputError('A conversation can use up to five datasets.')
+      return
+    }
     try {
-      await addConversationMessage(chatId, 'assistant', failureMessage, {
-        dataset_ids: selectedDatasets.map((dataset) => dataset.dataset_id),
-        status: 'failed',
-        question: query,
-        request_id: requestId,
-      })
-    } catch (historyError) {
-      setChatError(
-        `The answer failed and could not be saved: ${historyError.message}`,
-      )
-    }
-  } finally {
-    if (activeChatRequestRef.current?.controller === controller) {
-      activeChatRequestRef.current = null
-      setChatLoading(false)
+      await updateConversationDatasets(activeChat.id, nextIds)
+      setChats((current) => current.map((chat) => (
+        chat.id === activeChat.id
+          ? { ...chat, selectedDatasetIds: nextIds }
+          : chat
+      )))
+      setChatInputError('')
+    } catch (error) {
+      setChatInputError(error.message || 'Unable to update selected datasets.')
     }
   }
-}
 
-function stopCurrentRequest() {
-  const activeRequest = activeChatRequestRef.current
-  if (!activeRequest) return
-
-  activeChatRequestRef.current = null
-  activeRequest.controller.abort()
-  setChatLoading(false)
-  setSqlLoading(false)
-  appendChatMessage(activeRequest.chatId, {
-    id: crypto.randomUUID(),
-    role: 'assistant',
-    intent: activeRequest.kind === 'sql'
-      ? 'sql_analysis'
-      : undefined,
-    content: activeRequest.kind === 'sql'
-      ? 'SQL analysis stopped.'
-      : 'Answer generation stopped.',
-    question: activeRequest.query,
-    requestId: activeRequest.requestId,
-    status: 'cancelled',
-    createdAt: new Date().toISOString(),
-  })
-}
-
-async function runSqlQuestion(question = chatInput, mode = 'analysis') {
-  // Request chat-scoped SQL analysis or code generation and append its result to history.
-  const questionText = question.trim()
-
-  if (!questionText || sqlLoading) return
-
-  const chat = activeChat
-  if (!chat) {
-    setChatError('Create a chat before generating an analysis.')
-    return
+  function updateChat(chatId, updater) {
+    setChats((current) => current.map((chat) => (
+      chat.id === chatId ? updater(chat) : chat
+    )))
   }
 
-  const selectedDatasets = getDatasetsForChat(activeChat, datasets)
-
-  if (!selectedDatasets.length) {
-    setChatError(
-      'Select a dataset for this chat before running SQL analysis.',
-    )
-    return
-  }
-
-  const chatId = chat.id
-  const requestId = crypto.randomUUID()
-  const controller = new AbortController()
-  activeChatRequestRef.current = {
-    controller,
-    chatId,
-    kind: 'sql',
-    query: questionText,
-    requestId,
-  }
-  setSqlLoading(true)
-  setSqlLoadingMode(mode)
-  setChatError('')
-  setChatInput('')
-  appendChatMessage(chatId, {
-    id: crypto.randomUUID(),
-    role: 'user',
-    content: questionText,
-    question: questionText,
-    requestId,
-    intent: mode === 'code_generation'
-      ? 'sql_code_generation'
-      : 'sql_analysis',
-    sqlMode: mode,
-    createdAt: new Date().toISOString(),
-  })
-
-  try {
-    const response = await analyzeConversationSQL(
-      chatId,
-      questionText,
-      requestId,
-      mode,
-      controller.signal,
-    )
-    const analysis = response.analysis
-    const completedCount = analysis.queries.filter(
-      (query) => query.execution_status === 'success',
-    ).length
-    const content = analysis.clarification
-      || (analysis.mode === 'code_generation'
-        ? `${analysis.analysis_title}: SQL code generated; none executed.`
-        : `${analysis.analysis_title}: ${completedCount} of ${analysis.queries.length} result tables completed.`)
-    updateChat(chatId, (current) => ({
-      ...current,
-      title: current.title === 'New chat'
-        ? questionText.slice(0, 48)
-        : current.title,
+  function appendLocalMessage(chatId, message) {
+    updateChat(chatId, (chat) => ({
+      ...chat,
+      messages: [...(chat.messages || []), message],
+      title: chat.title === 'New chat' && message.role === 'user'
+        ? message.content.slice(0, 48)
+        : chat.title,
       updatedAt: new Date().toISOString(),
     }))
-    appendChatMessage(chatId, {
-      id: response.events?.assistant || crypto.randomUUID(),
-      role: 'assistant',
-      intent: mode === 'code_generation'
-        ? 'sql_code_generation'
-        : 'sql_analysis',
-      sqlMode: mode,
-      content,
-      question: questionText,
-      requestId,
-      sqlAnalysis: analysis,
-      status: analysis.status || 'success',
-      createdAt: new Date().toISOString(),
-    })
-  } catch (err) {
-    if (controller.signal.aborted) return
+  }
 
-    const errorMessage = err.message || 'SQL analysis failed. Please try again.'
-    setChatError(errorMessage)
-    appendChatMessage(chatId, {
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      intent: mode === 'code_generation'
-        ? 'sql_code_generation'
-        : 'sql_analysis',
-      sqlMode: mode,
-      content: `SQL analysis failed: ${errorMessage}`,
-      question: questionText,
-      requestId,
-      status: 'failed',
+  async function sendQuestion(text = question) {
+    const query = text.trim()
+    if (!query || chatLoading) return
+    if (!activeChat) {
+      setChatInputError('Create a conversation before asking a question.')
+      return
+    }
+    if (!activeDatasets.length) {
+      setChatInputError('Select at least one dataset before asking a question.')
+      return
+    }
+    const conversationId = activeChat.id
+    const requestId = crypto.randomUUID()
+    const controller = new AbortController()
+    activeRequestRef.current = controller
+    setQuestion('')
+    setChatInputError('')
+    setChatLoading(true)
+    appendLocalMessage(conversationId, {
+      id: requestId,
+      role: 'user',
+      content: query,
       createdAt: new Date().toISOString(),
+      pending: true,
     })
-  } finally {
-    if (activeChatRequestRef.current?.controller === controller) {
-      activeChatRequestRef.current = null
-      setSqlLoading(false)
+    try {
+      const response = await askConversation(
+        conversationId,
+        query,
+        5,
+        requestId,
+        controller.signal,
+      )
+      const latest = await getConversation(conversationId)
+      const nextChat = conversationToChat(latest)
+      setChats((current) => current.map((chat) => (
+        chat.id === conversationId ? nextChat : chat
+      )))
+      if (!response?.answer) {
+        setChatInputError('The AI service returned no answer for this question.')
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return
+      appendLocalMessage(conversationId, {
+        id: crypto.randomUUID(),
+        role: 'assistant',
+        content: `Request failed: ${error.message || 'Unable to answer this question.'}`,
+        question: query,
+        status: 'failed',
+        createdAt: new Date().toISOString(),
+      })
+      setChatInputError(error.message || 'Unable to answer this question.')
+    } finally {
+      if (activeRequestRef.current === controller) {
+        activeRequestRef.current = null
+        setChatLoading(false)
+      }
     }
   }
-}
 
-async function approveAndRetrySQLRelationship(relationship, question) {
-  // Record explicit join approval before asking Analyst to generate the query again.
-  if (!activeChat?.id) return
-  try {
-    await approveConversationSQLRelationship(
-      activeChat.id,
-      relationship.relationship_id,
-    )
-    await runSqlQuestion(question)
-  } catch (err) {
-    setChatError(err.message || 'Could not approve this sheet relationship.')
-  }
-}
-
-
-  const totalRows = datasets.reduce(
-    
-
-    (total, dataset) => total + (Number(dataset.row_count) || 0),
-    0,
-  )
-
-  const totalColumns = datasets.reduce(
-    (total, dataset) => total + (Number(dataset.column_count) || 0),
-    0,
-  )
-
-  function openPage(page) {
-    // Keep navigation changes inside the single-page application.
-    setActivePage(page)
+  function stopCurrentRequest() {
+    activeRequestRef.current?.abort()
+    activeRequestRef.current = null
+    setChatLoading(false)
   }
 
-  function handleFileChange(event) {
-    // Reject unsupported or oversized uploads before sending them to the backend.
-    const file = event.target.files?.[0]
+  async function approveAndRetrySQLRelationship(relationship, prompt) {
+    if (!activeChat?.id) return
+    try {
+      await approveConversationSQLRelationship(
+        activeChat.id,
+        relationship.relationship_id,
+      )
+      await runSQLAnalysis(prompt)
+    } catch (error) {
+      setSqlError(error.message || 'Could not approve this dataset relationship.')
+    }
+  }
 
-    setSelectedFile(null)
+  async function runSQLAnalysis(mode = 'analysis') {
+    const prompt = sqlPrompt.trim()
+    if (!prompt || sqlLoading) return
+    if (!activeChat) {
+      setSqlError('Create a conversation before running SQL analysis.')
+      return
+    }
+    if (!activeDatasets.length) {
+      setSqlError('Select at least one dataset before running SQL analysis.')
+      return
+    }
+    const controller = new AbortController()
+    activeRequestRef.current = controller
+    setSqlLoading(true)
+    setSqlError('')
+    setSqlAnalysis(null)
+    try {
+      const response = await analyzeConversationSQL(
+        activeChat.id,
+        prompt,
+        crypto.randomUUID(),
+        mode,
+        controller.signal,
+      )
+      setSqlAnalysis(response.analysis)
+      await refreshConversation(activeChat.id)
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setSqlError(error.message || 'SQL analysis failed.')
+      }
+    } finally {
+      if (activeRequestRef.current === controller) {
+        activeRequestRef.current = null
+        setSqlLoading(false)
+      }
+    }
+  }
+
+  function acceptFile(file) {
     setUploadError('')
     setUploadSuccess('')
     setUploadProgress(0)
-
     if (!file) return
-
-    setSourceToolsOpen(true)
-    const extension = getFileExtension(file.name)
-
+    const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
     if (!ACCEPTED_EXTENSIONS.includes(extension)) {
       setUploadError('Choose a CSV, XLS, or XLSX spreadsheet.')
-      event.target.value = ''
       return
     }
-
     if (file.size > MAX_FILE_SIZE) {
       setUploadError('The file exceeds the 10 MB upload limit.')
-      event.target.value = ''
       return
     }
-
     if (file.size === 0) {
       setUploadError('The selected file is empty.')
-      event.target.value = ''
       return
     }
-
     setSelectedFile(file)
   }
 
   async function handleUpload(event) {
-    // Upload a validated file, associate its sheets with the active chat, then refresh data.
-    event.preventDefault()
-
+    event?.preventDefault()
     if (!selectedFile || uploading) return
-
     setUploading(true)
-    setUploadProgress(0)
     setUploadError('')
     setUploadSuccess('')
-    const uploadChatId = activeChat?.id
-
     try {
-      const response = await uploadDataset(selectedFile, (progress) => {
-        setUploadProgress(progress)
-      })
-
-      const uploadMessage =
-        response.message || `${selectedFile.name} uploaded successfully.`
-      setUploadSuccess(uploadMessage)
-      const stored = response.storage
-      if (
-        !stored ||
-        typeof stored.dataset_id !== 'string' ||
-        typeof stored.content_fingerprint !== 'string' ||
-        !Array.isArray(stored.columns)
-      ) {
-        throw new Error(
-          'The upload completed, but dataset details were missing from the response.',
-        )
-      }
-
-      if (uploadChatId) {
-        const uploadedAt = new Date().toISOString()
-        const storedSheets = Array.isArray(stored.sheets) && stored.sheets.length
-          ? stored.sheets
-          : [stored]
-        if (storedSheets.some((sheet) => (
-          typeof sheet.dataset_id !== 'string' ||
-          typeof sheet.content_fingerprint !== 'string' ||
-          !Array.isArray(sheet.columns)
-        ))) {
-          throw new Error('The server returned incomplete worksheet details.')
-        }
-
-        const filename = stored.filename || selectedFile.name
-        const titleFromFilename = filename.replace(/\.[^.]+$/, '')
-        const uploadRecords = storedSheets.map((sheet) => ({
-          upload_id: crypto.randomUUID(),
-          dataset_id: sheet.dataset_id,
-          filename: sheet.filename || filename,
-          sheet_name: sheet.sheet_name || null,
-          table_name: sheet.table_name,
-          row_count: sheet.row_count,
-          column_count: sheet.column_count,
-          content_fingerprint: sheet.content_fingerprint,
-          columns: sheet.columns,
-          duplicate: Boolean(sheet.duplicate),
-          uploaded_at: uploadedAt,
-        }))
-        const uploadChat = chatSessions.find(
-          (chat) => chat.id === uploadChatId,
-        )
-        const selectedDatasetIds = uploadChat?.selectedDatasetIds || (
-          uploadChat?.datasetId ? [uploadChat.datasetId] : []
-        )
-        const nextSelectedDatasetIds = [...new Set([
-          ...selectedDatasetIds,
-          ...uploadRecords.map((record) => record.dataset_id),
-        ])].slice(0, 5)
-        const unselectedSheetCount = uploadRecords.filter(
-          (record) => !nextSelectedDatasetIds.includes(record.dataset_id),
-        ).length
-
-        await updateConversationDatasets(
-          uploadChatId,
-          nextSelectedDatasetIds,
-        )
-        for (const uploadRecord of uploadRecords) {
-          await addConversationEvent(
-            uploadChatId,
-            'upload',
-            uploadRecord.sheet_name
-              ? `${filename} - ${uploadRecord.sheet_name}`
-              : filename,
-            uploadRecord,
-          )
-        }
-        updateChat(uploadChatId, (chat) => ({
-          ...chat,
-          selectedDatasetIds: nextSelectedDatasetIds,
-          datasetId: nextSelectedDatasetIds[0] || null,
-          title:
-            chat.title === 'New chat'
-              ? titleFromFilename
-              : chat.title,
-          uploads: [
-            ...(chat.uploads || []),
-            ...uploadRecords,
-          ],
-          updatedAt: uploadedAt,
-        }))
-        setUploadSuccess(
-          unselectedSheetCount
-            ? `${uploadMessage} ${unselectedSheetCount} sheet${unselectedSheetCount === 1 ? '' : 's'} could not be selected because chats can use at most five sheets.`
-            : uploadMessage,
-        )
-      }
+      const result = await uploadDataset(selectedFile, setUploadProgress)
+      setUploadSuccess(result.message || 'Spreadsheet uploaded successfully.')
       setSelectedFile(null)
-
-      if (fileInputRef.current) {
-        fileInputRef.current.value = ''
-      }
-
-      await loadDatasets(false)
-    } catch (err) {
-      setUploadError(err.message || 'Upload failed. Please try again.')
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      await Promise.all([loadDatasets(false), loadGraphSummary()])
+    } catch (error) {
+      setUploadError(error.message || 'Upload failed. Please try again.')
     } finally {
       setUploading(false)
     }
   }
 
-  function submitQuestion(event) {
-  // Route the landing-page question into the analyst chat composer.
-  event.preventDefault()
-
-  const query = question.trim()
-
-  if (!query) return
-
-  setQuestion(query)
-  setChatInput(query)
-  setActivePage('analyst')
-}
-  
-
-  function renderSheetManager(layout) {
-    // Render current sheet chips and the searchable, capped sheet selector.
-    const searchId = `${layout}-sheet-search`
-
-    return (
-      <>
-        <div className="selected-sheet-strip" aria-label="Selected sheets">
-          {activeChatDatasets.length ? (
-            activeChatDatasets.map((dataset) => {
-              const label = [
-                dataset.original_filename || 'Uploaded spreadsheet',
-                dataset.sheet_name,
-              ].filter(Boolean).join(' · ')
-              return (
-                <span
-                  className="selected-sheet-chip"
-                  key={dataset.dataset_id}
-                  title={label}
-                >
-                  <span>{label}</span>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${label}`}
-                    onClick={() => saveChatDatasetSelection(
-                      dataset.dataset_id,
-                      false,
-                    )}
-                  >
-                    ×
-                  </button>
-                </span>
-              )
-            })
-          ) : (
-            <span className="selected-sheet-empty">No sheets selected</span>
-          )}
-        </div>
-        {datasetPickerOpen && (
-          <div
-            className="sheet-picker-popover"
-            id="spreadsheet-picker"
-            role="region"
-            aria-label="Search and select spreadsheets"
-          >
-            <div className="sheet-picker-heading">
-              <strong>Choose existing sheets</strong>
-              <div>
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={uploading}
-                >
-                  + Upload spreadsheet
-                </button>
-                <button
-                  type="button"
-                  className="sheet-picker-done"
-                  onClick={() => {
-                    setDatasetPickerOpen(false)
-                    setDatasetSearch('')
-                  }}
-                >
-                  Done
-                </button>
-              </div>
-            </div>
-            <label className="sheet-picker-search" htmlFor={searchId}>
-              <span>Search files and sheets</span>
-              <input
-                id={searchId}
-                type="search"
-                value={datasetSearch}
-                onChange={(event) => setDatasetSearch(event.target.value)}
-                placeholder="Search CSV or worksheet name"
-              />
-            </label>
-            {filteredDatasets.length ? (
-              <div className="sheet-picker-list">
-                {filteredDatasets.map((dataset) => {
-                  const selected = activeChat?.selectedDatasetIds?.includes(
-                    dataset.dataset_id,
-                  ) || false
-                  const atLimit =
-                    (activeChat?.selectedDatasetIds?.length || 0) >= 5
-                  const label = [
-                    dataset.original_filename || 'Uploaded spreadsheet',
-                    dataset.sheet_name || dataset.sheet,
-                  ].filter(Boolean).join(' · ')
-                  return (
-                    <label
-                      className={`sheet-picker-option ${selected ? 'selected' : ''}`}
-                      key={dataset.dataset_id}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={selected}
-                        disabled={!selected && atLimit}
-                        onChange={(event) => saveChatDatasetSelection(
-                          dataset.dataset_id,
-                          event.target.checked,
-                        )}
-                      />
-                      <span>
-                        <strong>{label}</strong>
-                        <small>
-                          {formatNumber(dataset.row_count)} rows ·{' '}
-                          {formatNumber(dataset.column_count)} columns
-                        </small>
-                      </span>
-                    </label>
-                  )
-                })}
-              </div>
-            ) : (
-              <p className="analyst-no-sources">
-                {datasets.length
-                  ? `No files or sheets match “${datasetSearch}”.`
-                  : 'No saved spreadsheets yet. Upload a CSV, XLS, or XLSX file.'}
-              </p>
-            )}
-          </div>
-        )}
-      </>
-    )
+  async function openDatasetDetails(dataset) {
+    setDatasetDetails({ dataset, loading: true, error: '', preview: null, schema: null, tab: 'preview' })
+    const [preview, schema] = await Promise.allSettled([
+      getDatasetPreview(dataset.dataset_id, 25),
+      getDatasetSchema(dataset.dataset_id),
+    ])
+    const errors = [preview, schema]
+      .filter((result) => result.status === 'rejected')
+      .map((result) => result.reason?.message || 'Unable to load dataset details.')
+    setDatasetDetails((current) => current?.dataset.dataset_id === dataset.dataset_id
+      ? {
+          ...current,
+          loading: false,
+          error: errors.join(' '),
+          preview: preview.status === 'fulfilled' ? preview.value : null,
+          schema: schema.status === 'fulfilled' ? schema.value.schema : null,
+        }
+      : current)
   }
 
-  function renderDatasetTable() {
-    // Render dataset loading, error, empty, and populated states for the dataset page.
-    if (loading) {
-      return <p className="dataset-message">Loading datasets…</p>
+  async function deleteDatasetRecord(dataset) {
+    if (!window.confirm(`Delete “${getDatasetLabel(dataset)}” and its associated graph data? This cannot be undone.`)) return
+    setDeletingDatasetId(dataset.dataset_id)
+    setDatasetActionError('')
+    try {
+      await deleteDataset(dataset.dataset_id)
+      setDatasetDetails(null)
+      const latestDatasets = await loadDatasets(false)
+      await Promise.all([
+        loadGraphSummary(),
+        loadChats((latestDatasets || []).filter((item) => item.dataset_id !== dataset.dataset_id)),
+      ])
+    } catch (error) {
+      setDatasetActionError(error.message || 'Could not delete the dataset.')
+    } finally {
+      setDeletingDatasetId('')
     }
-
-    if (error && datasets.length === 0) {
-      return (
-        <div className="dataset-message" role="alert">
-          <p>{error}</p>
-          <button
-            className="primary-button"
-            onClick={() => loadDatasets(true)}
-          >
-            Retry loading datasets
-          </button>
-        </div>
-      )
-    }
-
-    if (datasets.length === 0) {
-      return (
-        <div className="dataset-empty">
-          <span className="placeholder-icon">▤</span>
-          <h3>No datasets yet</h3>
-          <p>Upload a CSV or Excel spreadsheet to get started.</p>
-          <button
-            className="primary-button"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            Choose spreadsheet
-          </button>
-        </div>
-      )
-    }
-
-    return (
-      <div className="dataset-table-wrap">
-        <table className="dataset-table">
-          <thead>
-            <tr>
-              <th>Dataset</th>
-              <th>Rows</th>
-              <th>Columns</th>
-              <th>Table name</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {datasets.map((dataset, index) => (
-              <tr
-                key={
-                  dataset.dataset_id ||
-                  `${dataset.original_filename}-${index}`
-                }
-              >
-                <td>
-                  <div className="dataset-name-cell">
-                    <span className="dataset-file-icon">▤</span>
-                    <span>
-                      <strong>
-                        {dataset.original_filename || 'Untitled dataset'}
-                      </strong>
-                      <small>
-                        {dataset.created_at
-                          ? new Date(dataset.created_at).toLocaleString()
-                          : 'Stored dataset'}
-                      </small>
-                    </span>
-                  </div>
-                </td>
-                <td>{formatNumber(dataset.row_count)}</td>
-                <td>{formatNumber(dataset.column_count)}</td>
-                <td>
-                  <code>{dataset.table_name || '—'}</code>
-                </td>
-                <td>
-                  <button
-                    className="danger-button"
-                    type="button"
-                    onClick={() => deleteDatasetAndRelatedData(dataset)}
-                    disabled={Boolean(deletingDatasetId)}
-                  >
-                    {deletingDatasetId === dataset.dataset_id
-                      ? 'Deleting…'
-                      : 'Delete'}
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    )
   }
+
+  async function askAboutGraphDataset(datasetId) {
+    try {
+      let chat = chats.find((item) => item.selectedDatasetIds?.includes(datasetId))
+      if (!chat) {
+        const conversation = await createConversation()
+        await updateConversationDatasets(conversation.conversation_id, [datasetId])
+        chat = {
+          ...conversationToChat(conversation),
+          selectedDatasetIds: [datasetId],
+        }
+        setChats((current) => [chat, ...current])
+      }
+      setActiveChatId(chat.id)
+      setActivePage('analyst')
+    } catch (error) {
+      setChatError(error.message || 'Unable to open a conversation for this dataset.')
+    }
+  }
+
+  const inputClass = 'w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-100 disabled:bg-slate-50'
+  const activePageCopy = pageCopy[activePage] || pageCopy.overview
+  const selectedConversationIds = new Set(activeChat?.selectedDatasetIds || [])
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
+    <div className="min-h-screen bg-slate-50 text-slate-900 md:flex">
+      {mobileNavOpen && (
         <button
-          className="brand"
-          onClick={() => openPage('overview')}
-          aria-label="GraphSheet AI overview"
-        >
-          <span className="brand-mark">G</span>
-          <span className="brand-copy">
-            <strong>GraphSheet AI</strong>
-            <small>DATA INTELLIGENCE</small>
-          </span>
-        </button>
-
-        <div className="workspace-switcher">
-          <span className="workspace-avatar">G</span>
-          <span className="workspace-copy">
-            <strong>My workspace</strong>
-            <small>Personal workspace</small>
-          </span>
-          <span className="switcher-arrow">⌄</span>
+          className="fixed inset-0 z-30 bg-slate-950/40 md:hidden"
+          aria-label="Close navigation"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+      <aside className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col bg-[#101a2d] text-slate-200 transition-[width,transform] md:sticky md:top-0 md:h-screen md:translate-x-0 ${mobileNavOpen ? 'translate-x-0' : '-translate-x-full'} ${sidebarCollapsed ? 'md:w-[76px]' : 'md:w-64'}`}>
+        <div className={`flex h-16 items-center border-b border-white/10 ${sidebarCollapsed ? 'md:justify-center md:px-2' : 'justify-between px-5'}`}>
+          <button
+            type="button"
+            className="flex min-w-0 items-center gap-3 rounded-md text-left focus-visible:outline-2 focus-visible:outline-violet-300"
+            onClick={() => navigate('overview')}
+            aria-label="GraphSheet AI overview"
+          >
+            <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-violet-600 text-lg font-bold text-white">G</span>
+            <span className={`${sidebarCollapsed ? 'md:hidden' : ''}`}>
+              <span className="block text-sm font-semibold text-white">GraphSheet AI</span>
+              <span className="block text-[10px] font-medium uppercase tracking-[0.13em] text-slate-400">Data workspace</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`hidden rounded-md p-1.5 text-slate-400 hover:bg-white/10 hover:text-white md:block ${sidebarCollapsed ? 'md:hidden' : ''}`}
+            onClick={() => setSidebarCollapsed(true)}
+            aria-label="Collapse sidebar"
+          >
+            <ChevronLeft className="size-4" />
+          </button>
         </div>
 
-        <nav className="sidebar-nav" aria-label="Main navigation">
-          {navigation.map((group) => (
-            <div className="nav-group" key={group.section}>
-              <p className="nav-heading">{group.section}</p>
+        {sidebarCollapsed && (
+          <button
+            type="button"
+            className="hidden self-center rounded-md p-2 text-slate-400 hover:bg-white/10 hover:text-white md:block"
+            onClick={() => setSidebarCollapsed(false)}
+            aria-label="Expand sidebar"
+          >
+            <ChevronRight className="size-4" />
+          </button>
+        )}
 
-              {group.items.map((item) => (
-                <button
-                  key={item.id}
-                  className={`nav-item ${activePage === item.id ? 'active' : ''}`}
-                  onClick={() => openPage(item.id)}
-                  aria-current={activePage === item.id ? 'page' : undefined}
-                >
-                  <span className="nav-icon">{item.icon}</span>
-                  <span>{item.label}</span>
-                </button>
-              ))}
-            </div>
+        <div className={`mx-3 mt-4 flex items-center gap-3 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2.5 ${sidebarCollapsed ? 'md:justify-center md:px-1' : ''}`}>
+          <span className="grid size-8 shrink-0 place-items-center rounded-md bg-slate-700 text-xs font-semibold text-white">WS</span>
+          <span className={`min-w-0 flex-1 ${sidebarCollapsed ? 'md:hidden' : ''}`}>
+            <span className="block truncate text-xs font-medium text-slate-100">Workspace</span>
+            <span className="block truncate text-[11px] text-slate-400">Local data</span>
+          </span>
+          <ChevronDown className={`size-4 shrink-0 text-slate-500 ${sidebarCollapsed ? 'md:hidden' : ''}`} aria-hidden="true" />
+        </div>
+
+        <nav className="mt-6 flex-1 space-y-1 px-3" aria-label="Main navigation">
+          <p className={`mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500 ${sidebarCollapsed ? 'md:hidden' : ''}`}>Workspace</p>
+          {navigation.map(({ id, label, icon: Icon }) => (
+            <button
+              type="button"
+              key={id}
+              onClick={() => navigate(id)}
+              className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 ${activePage === id ? 'bg-violet-600 text-white' : 'text-slate-300 hover:bg-white/[0.07] hover:text-white'} ${sidebarCollapsed ? 'md:justify-center md:px-0' : ''}`}
+              aria-current={activePage === id ? 'page' : undefined}
+              title={sidebarCollapsed ? label : undefined}
+            >
+              <Icon className="size-[18px] shrink-0" aria-hidden="true" />
+              <span className={sidebarCollapsed ? 'md:hidden' : ''}>{label}</span>
+            </button>
           ))}
         </nav>
 
-        <section className="chat-history">
-          <div className="chat-history-heading">
-            <span>CHAT HISTORY</span>
+        <div className={`border-t border-white/10 p-3 ${sidebarCollapsed ? 'md:px-2' : ''}`}>
+          <div className={`mb-2 flex items-center justify-between px-2 ${sidebarCollapsed ? 'md:hidden' : ''}`}>
+            <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">Recent chats</span>
             <button
               type="button"
-              className="new-chat-button"
               onClick={createNewChat}
+              className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-violet-300"
+              aria-label="Start a new chat"
               title="Start a new chat"
             >
-              + New
+              <Plus className="size-4" />
             </button>
           </div>
-
-          <div className="chat-history-list">
-            {chatSessions.map((chat) => (
-              <div
-                key={chat.id}
-                className={`chat-history-row ${
-                  chat.id === activeChatId ? 'active' : ''
-                }`}
-              >
-                <button
-                  type="button"
-                  className="chat-history-item"
-                  onClick={() => {
-                    shouldAutoScrollRef.current = true
-                    setActiveChatId(chat.id)
-                    setChatError('')
-                    setActivePage('analyst')
-                  }}
-                  title={chat.title}
-                >
-                  <span aria-hidden="true">◷</span>
-                  <span className="chat-history-title">
+          {!sidebarCollapsed && (
+            <div className="max-h-36 space-y-1 overflow-y-auto">
+              {chatsLoading ? (
+                <p className="px-2 py-2 text-xs text-slate-500">Loading chats…</p>
+              ) : chats.slice(0, 5).map((chat) => (
+                <div key={chat.id} className={`group flex items-center gap-1 rounded-md ${activeChatId === chat.id ? 'bg-white/10' : 'hover:bg-white/[0.06]'}`}>
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 truncate px-2 py-2 text-left text-xs text-slate-300 hover:text-white focus-visible:outline-2 focus-visible:outline-violet-300"
+                    onClick={() => {
+                      setActiveChatId(chat.id)
+                      navigate('analyst')
+                    }}
+                    title={chat.title}
+                  >
                     {chat.title || 'New chat'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="chat-delete-button"
-                  onClick={() => deleteChatSession(chat.id)}
-                  aria-label={`Delete ${chat.title || 'New chat'}`}
-                  title="Delete chat and its history"
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
-
-
-
-
-        <div className="sidebar-bottom">
-          <div className="connection-status">
-            <span
-              className={`status-dot ${
-                apiStatus === 'connected' ? '' : 'status-offline'
-              }`}
-            />
-            <span>
-              <strong>
-                {apiStatus === 'connected'
-                  ? 'API connected'
-                  : apiStatus === 'checking'
-                    ? 'Checking API…'
-                    : 'API unavailable'}
-              </strong>
-              {/* <small>
-                {apiStatus === 'connected'
-                  ? 'FastAPI is responding'
-                  : apiStatus === 'checking'
-                    ? 'Connecting to backend'
-                    : 'Check backend and try again'}
-              </small> */}
+                  </button>
+                  <button
+                    type="button"
+                    className="mr-1 rounded p-1 text-slate-500 opacity-0 hover:bg-rose-500/20 hover:text-rose-300 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-violet-300 group-hover:opacity-100"
+                    onClick={() => removeChat(chat)}
+                    aria-label={`Delete ${chat.title || 'New chat'}`}
+                    title="Delete chat"
+                  >
+                    <Trash2 className="size-3.5" />
+                  </button>
+                </div>
+              ))}
+              {!chatsLoading && chats.length === 0 && (
+                <p className="px-2 py-2 text-xs text-slate-500">No saved chats yet.</p>
+              )}
+            </div>
+          )}
+          <div className={`mt-3 flex items-center gap-2 rounded-md px-2 py-2 text-xs ${sidebarCollapsed ? 'md:justify-center md:px-0' : ''}`}>
+            <span className={`size-2 rounded-full ${apiStatus === 'connected' ? 'bg-emerald-400' : apiStatus === 'checking' ? 'bg-amber-400' : 'bg-rose-400'}`} />
+            <span className={`text-slate-400 ${sidebarCollapsed ? 'md:hidden' : ''}`}>
+              {apiStatus === 'connected' ? 'API connected' : apiStatus === 'checking' ? 'Checking connection' : 'API unavailable'}
             </span>
-          </div>
-
-          <div className="profile">
-            <div className="profile-avatar">A</div>
-            <span className="profile-copy">
-              <strong>Workspace user</strong>
-              <small>Local development</small>
-            </span>
-            <span className="profile-menu">•••</span>
           </div>
         </div>
       </aside>
 
-      <input
-        ref={fileInputRef}
-        id="dataset-file"
-        className="shared-file-input"
-        type="file"
-        accept=".csv,.xls,.xlsx"
-        onChange={handleFileChange}
-        disabled={uploading}
-        aria-label="Choose a CSV or Excel spreadsheet"
-      />
-
-      <main className="main-panel">
-        <header className="topbar">
-          <div className="breadcrumbs">
-            <span>Workspace</span>
-            <span className="breadcrumb-divider">/</span>
-            <strong>{pageNames[activePage]}</strong>
-          </div>
-
-          <div className="topbar-actions">
-            <span className="environment-label">
-              <span
-                className={`status-dot ${
-                  apiStatus === 'connected' ? '' : 'status-offline'
-                }`}
-              />
-              {apiStatus === 'connected'
-                ? 'Connected'
-                : apiStatus === 'checking'
-                  ? 'Connecting'
-                  : 'Offline'}
-            </span>
-
+      <main className="min-w-0 flex-1">
+        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur md:px-8">
+          <div className="flex min-w-0 items-center gap-3">
             <button
-              className="help-button"
-              title="Help"
-              aria-label="Help"
-              onClick={() => openPage('settings')}
+              type="button"
+              className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 md:hidden"
+              aria-label="Open navigation"
+              onClick={() => setMobileNavOpen(true)}
             >
-              ?
+              <Menu className="size-5" />
             </button>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-slate-900">{activePageCopy.title}</p>
+              <p className="hidden truncate text-xs text-slate-500 sm:block">Workspace <span className="px-1 text-slate-300">/</span> {activePageCopy.description}</p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Badge tone={apiStatus === 'connected' ? 'success' : apiStatus === 'checking' ? 'warning' : 'error'} className="hidden sm:inline-flex">
+              <span className={`mr-1.5 size-1.5 rounded-full ${apiStatus === 'connected' ? 'bg-emerald-600' : apiStatus === 'checking' ? 'bg-amber-600' : 'bg-rose-600'}`} />
+              {apiStatus === 'connected' ? 'Connected' : apiStatus === 'checking' ? 'Connecting' : 'Offline'}
+            </Badge>
+            {activePage === 'datasets' && (
+              <Button variant="primary" size="sm" onClick={() => fileInputRef.current?.click()}>
+                <Upload className="size-4" /> Upload
+              </Button>
+            )}
           </div>
         </header>
 
-        <div className={`page-content ${activePage === 'analyst' ? 'chat-page-content' : ''}`}>
+        <div className={`mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 ${activePage === 'analyst' ? 'h-[calc(100vh-4rem)] min-h-[34rem] overflow-hidden' : ''}`}>
           {activePage === 'overview' && (
-            <>
-              <section className="welcome-section">
-                <div>
-                  <p className="eyebrow">YOUR DATA WORKSPACE</p>
-                  <h1>
-                    Make your data <span>make sense.</span>
-                  </h1>
-                  <p className="welcome-description">
-                    Explore spreadsheets, ask questions in plain English,
-                    generate SQL, and uncover relationships across your data.
-                  </p>
-                  <button
-                    className="primary-button"
-                    onClick={() => openPage('datasets')}
-                  >
-                    Manage datasets <span>→</span>
-                  </button>
-                </div>
+            <div className="space-y-7">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <PageHeading
+                  eyebrow="Your data workspace"
+                  title="Welcome to GraphSheet AI"
+                  description="Bring spreadsheets together, ask better questions, and uncover the relationships in your data."
+                />
+                <Button variant="primary" onClick={() => navigate('datasets')}>
+                  <Upload className="size-4" /> Upload dataset
+                </Button>
+              </div>
 
-                <div className="welcome-symbol" aria-hidden="true">
-                  <div className="symbol-line line-one" />
-                  <div className="symbol-line line-two" />
-                  <div className="symbol-line line-three" />
-                  <span className="symbol-node node-one" />
-                  <span className="symbol-node node-two" />
-                  <span className="symbol-node node-three" />
-                  <span className="symbol-node node-four" />
-                  <span className="symbol-core">G</span>
-                </div>
-              </section>
-
-              {error && (
-                <div className="api-error" role="alert">
-                  <strong>Unable to load live dashboard data.</strong>
-                  <p>{error}</p>
-                  <button
-                    className="primary-button"
-                    onClick={() => loadDatasets(true)}
-                  >
-                    Retry connection
-                  </button>
-                </div>
+              {datasetsError && (
+                <Alert title="Live dataset data is unavailable">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span>{datasetsError}</span>
+                    <Button size="sm" onClick={() => loadDatasets(true)}>Retry</Button>
+                  </div>
+                </Alert>
               )}
 
-
-
-              <section className="section-block question-section">
-                <div className="section-heading">
-                  <div>
-                    <h2>Ask your data</h2>
-                    <p>Start with a question you want to investigate.</p>
-                  </div>
-                  <span className="ai-label">
-                    <span>✳</span> AI ASSISTANT
-                  </span>
-                </div>
-
-                <form className="question-form" onSubmit={submitQuestion}>
-                  <span className="question-icon">✳</span>
-                  <input
-                    aria-label="Question for your data"
-                    value={question}
-                    onChange={(event) => setQuestion(event.target.value)}
-                    placeholder="e.g. What is the average value in my dataset?"
-                  />
-                  <button type="submit" disabled={!question.trim()}>
-                    Ask question <span>→</span>
-                  </button>
-                </form>
-
-                <p className="form-hint">
-                  {datasets.length > 0
-                    ? `${datasets.length} datasets available. Select sheets in AI Analyst, then submit your question.`
-                    : 'Connect a dataset from the Datasets section first.'}
-                </p>
-              </section>
-                {/* -=-=-=-= */}
-
-
-              <section className="metrics-grid" aria-label="Workspace summary">
-                <article className="metric-card">
-                  <div className="metric-top">
-                    <span className="metric-icon blue">▤</span>
-                    <span className="metric-label">DATASETS</span>
-                  </div>
-                  <strong
-                    className={`metric-value ${loading ? 'is-loading' : ''}`}
-                    aria-busy={loading}
-                  >
-                    {loading ? '…' : error ? '—' : datasets.length}
-                  </strong>
-                  <p>Stored datasets</p>
-                </article>
-
-                <article className="metric-card">
-                  <div className="metric-top">
-                    <span className="metric-icon purple">✳</span>
-                    <span className="metric-label">AI QUESTIONING</span>
-                  </div>
-                  <strong className="metric-value"> </strong>
-                  <p>Ask AI for insights</p>
-                </article>
-
-                <article className="metric-card">
-                  <div className="metric-top">
-                    <span className="metric-icon green">⌘</span>
-                    <span className="metric-label">TOTAL ROWS</span>
-                  </div>
-                  <strong
-                    className={`metric-value ${loading ? 'is-loading' : ''}`}
-                    aria-busy={loading}
-                  >
-                    {loading ? '…' : error ? '—' : formatNumber(totalRows)}
-                  </strong>
-                  <p>Across stored datasets</p>
-                </article>
-
-                <article className="metric-card">
-                  <div className="metric-top">
-                    <span className="metric-icon amber">◎</span>
-                    <span className="metric-label">TOTAL COLUMNS</span>
-                  </div>
-                  <strong
-                    className={`metric-value ${loading ? 'is-loading' : ''}`}
-                    aria-busy={loading}
-                  >
-                    {loading ? '…' : error ? '—' : formatNumber(totalColumns)}
-                  </strong>
-                  <p>Across stored datasets</p>
-                </article>
+              <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Workspace metrics">
+                <MetricCard icon={Database} label="Datasets" value={datasetsError ? '—' : formatNumber(datasets.length)} loading={datasetsLoading} note="Stored in this workspace" tone="blue" />
+                <MetricCard icon={Table2} label="Records" value={datasetsError ? '—' : formatNumber(totalRows)} loading={datasetsLoading} note="Across all stored datasets" tone="green" />
+                <MetricCard icon={Network} label="Graph nodes" value={graphError ? '—' : formatNumber(graph.nodeCount)} loading={graphLoading} note={graphError ? 'Graph service unavailable' : 'From the live knowledge graph'} tone="violet" />
+                <MetricCard icon={GitBranch} label="Relationships" value={graphError ? '—' : formatNumber(graph.edgeCount)} loading={graphLoading} note={graphError ? 'Graph service unavailable' : 'From the live knowledge graph'} tone="amber" />
               </section>
 
-              <section className="section-block">
-                <div className="section-heading">
-                  <div>
-                    <h2>Uploaded sheet graphs</h2>
-                    <p>
-                      Graphs are grouped by uploaded sheet and show only the
-                      sheet and its entity nodes.
-                    </p>
-                  </div>
+              <section>
+                <div className="mb-3">
+                  <h2 className="text-base font-semibold text-slate-900">Quick actions</h2>
+                  <p className="mt-1 text-sm text-slate-500">Go directly to a working data tool.</p>
                 </div>
-                <OverviewGraphs datasets={datasets} />
-              </section>
-
-
-
-                {/* ---=-= */}
-              <section className="section-block">
-                <div className="section-heading">
-                  <div>
-                    <h2>Get started</h2>
-                    <p>Choose a tool to begin exploring your data.</p>
-                  </div>
-                  <span className="section-caption">4 TOOLS</span>
-                </div>
-
-                <div className="feature-grid">
-                  {features.map((feature) => (
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                  {[
+                    { title: 'Explore datasets', description: 'Inspect files, schemas, and sample rows.', icon: Database, page: 'datasets' },
+                    { title: 'Ask your data', description: 'Get answers based on selected datasets.', icon: Sparkles, page: 'analyst' },
+                    { title: 'Generate SQL', description: 'Build and run safe data analysis queries.', icon: Code2, page: 'sql' },
+                    { title: 'Explore relationships', description: 'Inspect the live knowledge graph.', icon: Network, page: 'knowledge' },
+                  ].map(({ title, description, icon: Icon, page }) => (
                     <button
-                      className="feature-card"
-                      key={feature.target}
-                      onClick={() => openPage(feature.target)}
+                      type="button"
+                      key={page}
+                      onClick={() => navigate(page)}
+                      className="group flex min-h-28 items-start gap-3 rounded-xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:border-violet-300 hover:shadow focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600"
                     >
-                      <span className="feature-icon">{feature.icon}</span>
-                      <span className="feature-title">{feature.title}</span>
-                      <span className="feature-description">
-                        {feature.text}
+                      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-violet-50 text-violet-700">
+                        <Icon className="size-[18px]" />
                       </span>
-                      <span className="feature-link">
-                        Open tool <span>↗</span>
+                      <span className="min-w-0">
+                        <span className="flex items-center justify-between gap-2 text-sm font-semibold text-slate-900">{title}<ArrowRight className="size-4 shrink-0 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-violet-700" /></span>
+                        <span className="mt-1 block text-xs leading-5 text-slate-500">{description}</span>
                       </span>
                     </button>
                   ))}
                 </div>
               </section>
 
+              <div className="grid gap-5 lg:grid-cols-[1.25fr_0.75fr]">
+                <Card>
+                  <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900">Recent datasets</h2>
+                      <p className="mt-1 text-xs text-slate-500">Latest spreadsheets stored in your workspace.</p>
+                    </div>
+                    <Button size="sm" onClick={() => navigate('datasets')}>View all <ArrowRight className="size-3.5" /></Button>
+                  </div>
+                  {datasetsLoading ? <LoadingState label="Loading recent datasets…" /> : latestDatasets.length ? (
+                    <ul className="divide-y divide-slate-100">
+                      {latestDatasets.map((dataset) => (
+                        <li key={dataset.dataset_id} className="flex items-center gap-3 px-5 py-3.5">
+                          <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-600">
+                            <FileSpreadsheet className="size-[18px]" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium text-slate-800">{getDatasetLabel(dataset)}</span>
+                            <span className="mt-1 block text-xs text-slate-500">{formatNumber(dataset.row_count)} rows <span className="px-1">·</span> {formatDate(dataset.created_at)}</span>
+                          </span>
+                          <Button size="sm" variant="subtle" onClick={() => openDatasetDetails(dataset)}>Inspect</Button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <EmptyState
+                      icon={FileSpreadsheet}
+                      title="No datasets yet"
+                      description="Upload a CSV or Excel spreadsheet to start exploring your data."
+                      action={<Button variant="primary" onClick={() => navigate('datasets')}><Upload className="size-4" /> Upload a dataset</Button>}
+                    />
+                  )}
+                </Card>
 
-
-
-
-                      {/* ------=-=--== */}
-            </>
+                <Card className="p-5">
+                  <div className="mb-4 flex items-center gap-2">
+                    <span className="grid size-8 place-items-center rounded-lg bg-violet-50 text-violet-700"><Activity className="size-4" /></span>
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900">Getting started</h2>
+                      <p className="text-xs text-slate-500">A simple path from spreadsheet to insight.</p>
+                    </div>
+                  </div>
+                  <ol className="space-y-4">
+                    {[
+                      ['Upload a spreadsheet', 'Add a CSV, XLS, or XLSX file.'],
+                      ['Inspect its schema', 'Review columns, data types, and sample rows.'],
+                      ['Ask a question', 'Choose the sheet in AI Analyst and ask in plain language.'],
+                      ['Generate SQL', 'Request a safe SQL analysis and review its results.'],
+                      ['Explore relationships', 'Browse dataset and column links in the knowledge graph.'],
+                    ].map(([title, detail], index) => (
+                      <li className="flex gap-3" key={title}>
+                        <span className="grid size-6 shrink-0 place-items-center rounded-full bg-slate-100 text-xs font-semibold text-slate-600">{index + 1}</span>
+                        <span><span className="block text-sm font-medium text-slate-800">{title}</span><span className="mt-0.5 block text-xs leading-5 text-slate-500">{detail}</span></span>
+                      </li>
+                    ))}
+                  </ol>
+                </Card>
+              </div>
+            </div>
           )}
 
           {activePage === 'datasets' && (
-            <>
-              <section className="page-intro dataset-page-intro">
-                <p className="eyebrow">DATA MANAGEMENT</p>
-                <h1>Your datasets</h1>
-                <p>
-                  Upload spreadsheets and review the datasets stored in your
-                  GraphSheet AI workspace.
-                </p>
-              </section>
-
-              <section className="section-block upload-panel dataset-page-section dataset-upload-section">
-                <div className="section-heading">
-                  <div>
-                    <h2>Upload a spreadsheet</h2>
-                    <p>Supported formats: CSV, XLS, and XLSX. Maximum size: 10 MB.</p>
+            <div className="space-y-6">
+              <PageHeading
+                eyebrow="Data management"
+                title="Datasets"
+                description="Upload CSV or Excel files, inspect their schemas and previews, and manage stored data."
+              />
+              <Card
+                className={`border-dashed p-5 transition ${dragActive ? 'border-violet-400 bg-violet-50/60' : ''}`}
+                onDragOver={(event) => { event.preventDefault(); setDragActive(true) }}
+                onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDragActive(false) }}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  setDragActive(false)
+                  acceptFile(event.dataTransfer.files?.[0])
+                }}
+              >
+                <form onSubmit={handleUpload} className="flex flex-col items-center text-center">
+                  <span className="mb-3 grid size-11 place-items-center rounded-xl bg-violet-50 text-violet-700"><Upload className="size-5" /></span>
+                  <h2 className="text-sm font-semibold text-slate-900">Upload a spreadsheet</h2>
+                  <p className="mt-1 text-sm text-slate-500">Drag and drop a file here, or browse your computer. Up to 10 MB.</p>
+                  <p className="mt-1 text-xs text-slate-400">CSV, XLS, XLSX</p>
+                  <input
+                    ref={fileInputRef}
+                    className="sr-only"
+                    type="file"
+                    accept=".csv,.xls,.xlsx"
+                    onChange={(event) => acceptFile(event.target.files?.[0])}
+                    disabled={uploading}
+                    aria-label="Choose a CSV or Excel spreadsheet"
+                  />
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    <Button type="button" onClick={() => fileInputRef.current?.click()} disabled={uploading}>
+                      {selectedFile ? selectedFile.name : 'Choose file'}
+                    </Button>
+                    <Button type="submit" variant="primary" disabled={!selectedFile || uploading}>
+                      <Upload className="size-4" /> {uploading ? 'Uploading…' : 'Upload dataset'}
+                    </Button>
                   </div>
-                </div>
-
-                <form className="upload-form" onSubmit={handleUpload}>
-                  <label className="file-picker-label" htmlFor="dataset-file">
-                    <span className="upload-icon">↑</span>
-                    <strong>
-                      {selectedFile ? selectedFile.name : 'Choose a file'}
-                    </strong>
-                    <span>
-                      {selectedFile
-                        ? `${(selectedFile.size / 1024).toFixed(1)} KB`
-                        : 'Select a CSV or Excel spreadsheet from your computer.'}
-                    </span>
-                  </label>
-
-                  <div className="upload-actions">
-                    <button
-                      className="secondary-button"
-                      type="button"
-                      disabled={uploading}
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      Browse files
-                    </button>
-                    <button
-                      className="primary-button"
-                      type="submit"
-                      disabled={!selectedFile || uploading}
-                    >
-                      {uploading
-                        ? uploadProgress >= 100
-                          ? 'Processing…'
-                          : 'Uploading…'
-                        : 'Upload spreadsheet'}
-                    </button>
-                  </div>
-
+                  {selectedFile && <p className="mt-2 text-xs text-slate-500">{(selectedFile.size / 1024).toFixed(1)} KB selected</p>}
                   {uploading && (
-                    <div className="upload-progress">
-                      <div className="upload-progress-heading">
-                        {uploadProgress >= 100 ? (
-                          <span>Processing worksheets and indexing data…</span>
-                        ) : (
-                          <>
-                            <span>Uploading spreadsheet</span>
-                            <strong>{uploadProgress}%</strong>
-                          </>
-                        )}
-                      </div>
-                      <progress
-                        value={uploadProgress}
-                        max="100"
-                        aria-label="Upload progress"
-                      />
-                    </div>
-                  )}
-
-                  {uploadError && (
-                    <div className="upload-feedback error" role="alert">
-                      <strong>Upload failed</strong>
-                      <p>{uploadError}</p>
-                    </div>
-                  )}
-
-                  {uploadSuccess && (
-                    <div className="upload-feedback success" role="status">
-                      <strong>Upload completed</strong>
-                      <p>{uploadSuccess}</p>
+                    <div className="mt-4 w-full max-w-md">
+                      <div className="mb-1 flex justify-between text-xs text-slate-500"><span>Uploading and processing</span><span>{uploadProgress}%</span></div>
+                      <progress className="h-2 w-full accent-violet-700" value={uploadProgress} max="100" aria-label="Upload progress" />
                     </div>
                   )}
                 </form>
-              </section>
+                {uploadError && <Alert className="mt-4" title="Upload failed">{uploadError}</Alert>}
+                {uploadSuccess && <Alert className="mt-4" tone="success" title="Upload complete">{uploadSuccess}</Alert>}
+              </Card>
 
-              <section className="section-block dataset-page-section dataset-list-section">
-                <div className="section-heading">
+              {datasetsError && <Alert title="Could not load stored datasets">{datasetsError} <Button size="sm" className="ml-3" onClick={() => loadDatasets(true)}>Retry</Button></Alert>}
+              {datasetActionError && <Alert title="Dataset action failed">{datasetActionError}</Alert>}
+              <Card>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
                   <div>
-                    <h2>Stored datasets</h2>
-                    <p>
-                      {loading
-                        ? 'Loading stored datasets…'
-                        : `${datasets.length} dataset${datasets.length === 1 ? '' : 's'} found`}
-                    </p>
+                    <h2 className="text-sm font-semibold text-slate-900">Stored datasets</h2>
+                    <p className="mt-1 text-xs text-slate-500">{datasetsLoading ? 'Loading…' : `${formatNumber(datasets.length)} dataset${datasets.length === 1 ? '' : 's'}`}</p>
                   </div>
-                  <button
-                    className="secondary-button"
-                    onClick={() => loadDatasets(false)}
-                    disabled={loading || refreshing}
-                  >
-                    {refreshing ? 'Refreshing…' : '↻ Refresh'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <label className="relative block w-52 max-w-full">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+                      <input className={`${inputClass} py-2 pl-9`} type="search" value={datasetSearch} onChange={(event) => setDatasetSearch(event.target.value)} placeholder="Search datasets" aria-label="Search datasets" />
+                    </label>
+                    <Button size="sm" onClick={() => loadDatasets(false)} disabled={datasetsLoading} aria-label="Refresh datasets">
+                      <RefreshCw className={`size-4 ${datasetsLoading ? 'animate-spin' : ''}`} />
+                    </Button>
+                  </div>
                 </div>
-
-                {datasetDeleteError && (
-                  <div className="upload-feedback error" role="alert">
-                    <strong>Dataset deletion failed</strong>
-                    <p>{datasetDeleteError}</p>
-                  </div>
-                )}
-
-                {renderDatasetTable()}
-              </section>
-            </>
-          )}
-
-         
-{activePage === 'analyst' && (
-  <section className="analyst-workspace">
-    <div className="analyst-main">
-      <header className="analyst-header">
-        <div>
-          <h1>Ask your data</h1>
-          <p>
-            Upload a spreadsheet or choose a saved file, then ask a question.
-          </p>
-        </div>
-        <div className="analyst-chat-name">
-          <span className="chat-presence-dot" />
-          {activeChat?.title || 'New chat'}
-        </div>
-      </header>
-
-      <div
-        className="chat-messages"
-        aria-live="polite"
-        ref={chatMessagesRef}
-        onScroll={(event) => {
-          const element = event.currentTarget
-          shouldAutoScrollRef.current =
-            element.scrollHeight - element.scrollTop - element.clientHeight < 100
-        }}
-      >
-        {!activeChat?.messages?.length && (
-          <div className="chat-empty-state">
-            <div className="chat-welcome-icon">✳</div>
-            <h2>
-              {activeChatDatasets.length
-                ? 'What would you like to know?'
-                : 'Choose a spreadsheet to begin'}
-            </h2>
-            <p>
-              {activeChatDatasets.length
-                ? 'Ask for a summary, comparison, calculation, or trend.'
-                : 'Choose a saved spreadsheet or upload one from the controls below.'}
-            </p>
-            <div className="chat-suggestion-list">
-              {[
-                'Summarize the selected sheets',
-                'Compare totals across sheets',
-                'Show the most important trends',
-              ].map((suggestion) => (
-                <button
-                  type="button"
-                  key={suggestion}
-                  onClick={() => setChatInput(suggestion)}
-                  disabled={!activeChatDatasets.length}
-                >
-                  {suggestion}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {activeChat?.messages?.map((message) => (
-          <article
-            key={message.id}
-            className={`chat-message ${message.role} ${message.intent === 'sql' ? 'sql-chat-message' : ''}`}
-          >
-            <span className="message-role">
-              <span className="message-avatar">
-                {message.role === 'user' ? 'Y' : '✳'}
-              </span>
-              {message.role === 'user' ? 'You' : 'GraphSheet AI'}
-              {['sql', 'sql_analysis', 'sql_code_generation'].includes(message.intent) && (
-                <span className="intent-badge">SQL</span>
-              )}
-            </span>
-
-            <div className="markdown-content">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                {message.content || ''}
-              </ReactMarkdown>
-              {message.role === 'assistant' && message.structuredAnswer && (
-                <StructuredAnswer
-                  answer={message.structuredAnswer}
-                  onFollowUp={(suggestion) => sendChatQuestion(suggestion)}
-                  onError={setChatError}
-                  disabled={chatLoading || sqlLoading}
-                />
-              )}
-              {message.role === 'assistant' &&
-                !message.sql &&
-                message.sqlSources?.length > 0 && (
-                  <p className="chat-sql-sources">
-                    Calculated from:{' '}
-                    {message.sqlSources.map((source) => (
-                      [
-                        source.filename,
-                        source.sheet_name,
-                      ].filter(Boolean).join(' — ')
-                    )).join(', ')}
-                  </p>
-                )}
-              {message.role === 'assistant' && message.sqlAnalysis && (
-                <SQLAnalysisResults
-                  analysis={message.sqlAnalysis}
-                  onApproveRelationship={(relationship) => (
-                    approveAndRetrySQLRelationship(
-                      relationship,
-                      message.question,
-                    )
-                  )}
-                />
-              )}
-              {message.sql && (
-                <details className="chat-sql-details">
-                  <summary>View generated SQL and query result</summary>
-                  {message.sqlSources?.length > 0 && (
-                    <p className="chat-sql-sources">
-                      Source sheets:{' '}
-                      {message.sqlSources.map((source) => (
-                        [
-                          source.filename,
-                          source.sheet_name,
-                        ].filter(Boolean).join(' — ')
-                      )).join(', ')}
-                    </p>
-                  )}
-                  <div className="chat-sql-actions">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!navigator.clipboard?.writeText) {
-                          setChatError('Clipboard access is unavailable in this browser.')
-                          return
-                        }
-                        navigator.clipboard.writeText(message.sql).catch(() => {
-                          setChatError('Could not copy SQL. Please select and copy it manually.')
-                        })
-                      }}
-                    >
-                      Copy SQL
-                    </button>
-                  </div>
-                  <HighlightedSQL code={message.sql} />
-                  {message.sqlResult?.columns?.length > 0 && (
-                    <div className="chat-sql-table-wrap">
-                      <table className="chat-sql-table">
-                        <thead>
-                          <tr>
-                            {message.sqlResult.columns.map((column) => (
-                              <th key={column}>{column}</th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {(message.sqlResult.rows || []).slice(0, 10).map((row, rowIndex) => (
-                            <tr key={`${message.id}-${rowIndex}`}>
-                              {message.sqlResult.columns.map((column) => (
-                                <td key={`${message.id}-${rowIndex}-${column}`}>
-                                  {row[column] == null ? '—' : String(row[column])}
-                                </td>
-                              ))}
+                {datasetsLoading ? <LoadingState label="Loading datasets…" /> : filteredDatasets.length ? (
+                  <div className="max-w-full overflow-auto">
+                    <table className="w-full min-w-[760px] border-collapse text-left text-sm">
+                      <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        <tr>
+                          <th className="px-5 py-3">Dataset</th>
+                          <th className="px-4 py-3">Records</th>
+                          <th className="px-4 py-3">Columns</th>
+                          <th className="px-4 py-3">Uploaded</th>
+                          <th className="px-4 py-3">Status</th>
+                          <th className="px-4 py-3 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredDatasets.map((dataset) => {
+                          const graphStatus = dataset.graph_build_status
+                          return (
+                            <tr className="hover:bg-slate-50/70" key={dataset.dataset_id}>
+                              <td className="max-w-[280px] px-5 py-3.5">
+                                <span className="block truncate font-medium text-slate-800">{getDatasetLabel(dataset)}</span>
+                                <code className="mt-1 block truncate text-xs text-slate-400">{dataset.table_name || 'Table name unavailable'}</code>
+                              </td>
+                              <td className="px-4 py-3.5 text-slate-600">{formatNumber(dataset.row_count)}</td>
+                              <td className="px-4 py-3.5 text-slate-600">{formatNumber(dataset.column_count)}</td>
+                              <td className="px-4 py-3.5 text-slate-600">{formatDate(dataset.created_at)}</td>
+                              <td className="px-4 py-3.5">
+                                <Badge tone={graphStatus === 'failed' ? 'warning' : 'success'}>
+                                  {graphStatus === 'failed' ? 'Graph needs attention' : 'Available'}
+                                </Badge>
+                              </td>
+                              <td className="px-4 py-3.5">
+                                <div className="flex justify-end gap-1">
+                                  <Button size="sm" variant="subtle" onClick={() => openDatasetDetails(dataset)}>Preview & schema</Button>
+                                  <Button size="sm" variant="danger" onClick={() => deleteDatasetRecord(dataset)} disabled={Boolean(deletingDatasetId)} aria-label={`Delete ${getDatasetLabel(dataset)}`}>
+                                    {deletingDatasetId === dataset.dataset_id ? 'Deleting…' : <Trash2 className="size-4" />}
+                                  </Button>
+                                </div>
+                              </td>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </details>
-              )}
-              {message.role === 'assistant' && message.sources?.length > 0 && (
-                <div className="answer-evidence-summary">
-                  <span aria-hidden="true">✣</span>
-                  Answer grounded in {message.sources.length} evidence chunk
-                  {message.sources.length === 1 ? '' : 's'}
-                  <button
-                    type="button"
-                    onClick={() => setContextTab('evidence')}
-                  >
-                    View evidence
-                  </button>
-                </div>
-              )}
-              {message.role === 'assistant' && message.graphWarning && (
-                <p className="chat-graph-warning" role="status">
-                  {message.graphWarning}
-                </p>
-              )}
-              {message.role === 'assistant' &&
-                message.status === 'failed' &&
-                message.question &&
-                message.requestId && (
-                  <button
-                    type="button"
-                    className="secondary-button chat-retry-button"
-                    disabled={chatLoading || sqlLoading}
-                    onClick={() => (
-                      ['sql_analysis', 'sql_code_generation'].includes(message.intent)
-                        ? runSqlQuestion(
-                          message.question,
-                          (message.sqlAnalysis?.mode || message.sqlMode) === 'code_generation'
-                            ? 'code_generation'
-                            : 'analysis',
-                        )
-                        : sendChatQuestion(message.question, message.requestId)
-                    )}
-                  >
-                    Retry question
-                  </button>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <EmptyState
+                    icon={FileSpreadsheet}
+                    title={datasets.length ? 'No matching datasets' : 'No datasets yet'}
+                    description={datasets.length ? 'Try another search term.' : 'Upload a CSV or Excel spreadsheet to see it listed here.'}
+                  />
                 )}
+              </Card>
             </div>
-          </article>
-        ))}
+          )}
 
-        {chatLoading && (
-          <p className="loading-message">Analyzing selected sheets…</p>
-        )}
-        {sqlLoading && (
-          <p className="loading-message">
-            {sqlLoadingMode === 'code_generation'
-              ? 'Generating SQL code…'
-              : 'Generating and safely running SQL…'}
-          </p>
-        )}
-        {chatError && <p className="error-message" role="alert">{chatError}</p>}
-      </div>
+          {activePage === 'analyst' && (
+            <div className="flex h-full min-h-0 flex-col gap-4 lg:flex-row">
+              <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-violet-50 text-violet-700"><Sparkles className="size-[18px]" /></span>
+                    <div className="min-w-0">
+                      <h1 className="truncate text-sm font-semibold text-slate-900">AI Analyst</h1>
+                      <p className="truncate text-xs text-slate-500">{activeChat?.title || 'Select a conversation to begin'}</p>
+                    </div>
+                  </div>
+                  <Button size="sm" onClick={createNewChat}><Plus className="size-4" /> New chat</Button>
+                </div>
 
-      <form
-        className="chat-composer"
-        onSubmit={(event) => {
-          event.preventDefault()
-          sendChatQuestion()
-        }}
-      >
-        <div
-          className="chat-source-panel"
-          id="chat-source-panel"
-          hidden={!sourceToolsOpen}
-        >
-          <div className="chat-source-toolbar-actions">
-            <button
-              type="button"
-              className="secondary-button chat-source-button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={uploading}
-            >
-              <span aria-hidden="true">＋</span> Upload file
-            </button>
-            <button
-              type="button"
-              className="secondary-button chat-source-button"
-              onClick={() => setDatasetPickerOpen((open) => !open)}
-              disabled={uploading}
-              aria-expanded={datasetPickerOpen}
-              aria-controls="spreadsheet-picker"
-            >
-              <span aria-hidden="true">▤</span> Select files
-            </button>
-          </div>
-          {renderSheetManager('analyst')}
+                {chatError && <Alert className="mx-4 mt-3" title="Conversation history issue">{chatError}</Alert>}
+                <div ref={chatMessagesRef} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6" aria-live="polite">
+                  {chatsLoading ? <LoadingState label="Loading saved conversations…" /> : !activeChat ? (
+                    <EmptyState
+                      icon={MessageSquareText}
+                      title="Start a conversation"
+                      description="Your conversations are saved to the workspace database and can use selected spreadsheets."
+                      action={<Button variant="primary" onClick={createNewChat}><Plus className="size-4" /> New conversation</Button>}
+                    />
+                  ) : activeChat.messages.length === 0 ? (
+                    <div className="mx-auto flex max-w-lg flex-col items-center py-8 text-center">
+                      <span className="grid size-12 place-items-center rounded-xl bg-violet-50 text-violet-700"><Bot className="size-6" /></span>
+                      <h2 className="mt-4 text-base font-semibold text-slate-900">{activeDatasets.length ? 'What would you like to learn?' : 'Select datasets to get started'}</h2>
+                      <p className="mt-1 max-w-md text-sm leading-6 text-slate-500">{activeDatasets.length ? 'Ask for a summary, comparison, calculation, or trend grounded in your selected sheets.' : 'Choose one or more uploaded sheets from the panel to the right, then ask a question.'}</p>
+                      <div className="mt-5 grid w-full gap-2 sm:grid-cols-2">
+                        {['Summarize the selected sheets', 'Compare key values across sheets', 'Find the highest values', 'Describe the main trends'].map((suggestion) => (
+                          <button key={suggestion} type="button" disabled={!activeDatasets.length} onClick={() => setQuestion(suggestion)} className="rounded-lg border border-slate-200 px-3 py-2.5 text-left text-xs text-slate-600 hover:border-violet-300 hover:bg-violet-50/40 disabled:cursor-not-allowed disabled:opacity-50">{suggestion}</button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : activeChat.messages.map((message) => (
+                    <article key={message.id} className={`flex gap-3 ${message.role === 'user' ? 'flex-row-reverse' : ''}`}>
+                      <span className={`grid size-8 shrink-0 place-items-center rounded-lg ${message.role === 'user' ? 'bg-slate-100 text-slate-600' : 'bg-violet-50 text-violet-700'}`}>
+                        {message.role === 'user' ? <span className="text-[10px] font-semibold">YOU</span> : <Sparkles className="size-4" />}
+                      </span>
+                      <div className={`min-w-0 max-w-[88%] rounded-xl px-4 py-3 ${message.role === 'user' ? 'bg-violet-700 text-white' : 'bg-slate-50 text-slate-800'}`}>
+                        <div className={`markdown-content max-w-none break-words text-sm leading-6 ${message.role === 'user' ? 'text-white' : 'text-slate-800'}`}>
+                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content || ''}</ReactMarkdown>
+                        </div>
+                        {message.structuredAnswer && <StructuredAnswer answer={message.structuredAnswer} disabled={chatLoading} />}
+                        {message.sqlAnalysis && (
+                          <SQLAnalysisResults
+                            analysis={message.sqlAnalysis}
+                            onApproveRelationship={(relationship) => (
+                              approveAndRetrySQLRelationship(relationship, message.question)
+                            )}
+                          />
+                        )}
+                        {message.sql && (
+                          <details className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-slate-800">
+                            <summary className="cursor-pointer text-xs font-semibold">View generated SQL</summary>
+                            <pre className="mt-3 max-w-full overflow-auto rounded-md bg-slate-950 p-3 text-xs text-slate-100"><code>{message.sql}</code></pre>
+                          </details>
+                        )}
+                        {message.sources?.length > 0 && (
+                          <p className="mt-3 border-t border-slate-200 pt-2 text-xs text-slate-500">Grounded in {message.sources.length} evidence source{message.sources.length === 1 ? '' : 's'}.</p>
+                        )}
+                        {message.graphWarning && <p className="mt-2 text-xs text-amber-700">{message.graphWarning}</p>}
+                      </div>
+                    </article>
+                  ))}
+                  {chatLoading && <div className="flex items-center gap-2 pl-11 text-sm text-slate-500"><span className="size-2 animate-pulse rounded-full bg-violet-500" />Analyzing selected datasets…</div>}
+                  {chatInputError && <Alert className="ml-11" title="Could not complete the request">{chatInputError}</Alert>}
+                </div>
 
-          {selectedFile && (
-            <div className="analyst-selected-file">
-              <div className="analyst-selected-file-copy">
-                <span className="analyst-file-icon" aria-hidden="true">▤</span>
-                <span>
-                  <strong>{selectedFile.name}</strong>
-                  <small>{(selectedFile.size / 1024).toFixed(1)} KB · Ready to upload</small>
-                </span>
+                {activeChat && (
+                  <form
+                    className="border-t border-slate-100 p-3 sm:p-4"
+                    onSubmit={(event) => { event.preventDefault(); sendQuestion() }}
+                  >
+                    <label className="sr-only" htmlFor="analyst-question">Ask a question about selected datasets</label>
+                    <textarea
+                      id="analyst-question"
+                      className={`${inputClass} min-h-20 resize-y`}
+                      value={question}
+                      onChange={(event) => setQuestion(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' && !event.shiftKey) {
+                          event.preventDefault()
+                          event.currentTarget.form?.requestSubmit()
+                        }
+                      }}
+                      placeholder="Ask a question about your selected datasets…"
+                      disabled={chatLoading}
+                    />
+                    <div className="mt-2 flex items-center justify-between gap-3">
+                      <span className="text-[11px] text-slate-400">Enter to send · Shift + Enter for a new line</span>
+                      {chatLoading ? (
+                        <Button type="button" variant="danger" size="sm" onClick={stopCurrentRequest}><X className="size-4" /> Stop</Button>
+                      ) : (
+                        <Button type="submit" variant="primary" size="sm" disabled={!question.trim() || !activeDatasets.length}>
+                          <Send className="size-3.5" /> Ask
+                        </Button>
+                      )}
+                    </div>
+                  </form>
+                )}
+              </section>
+
+              <aside className="flex max-h-64 w-full shrink-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:max-h-none lg:w-72">
+                <div className="border-b border-slate-100 px-4 py-4">
+                  <h2 className="text-sm font-semibold text-slate-900">Selected datasets</h2>
+                  <p className="mt-1 text-xs leading-5 text-slate-500">Choose up to five datasets for this conversation.</p>
+                </div>
+                <label className="sr-only" htmlFor="analyst-dataset-search">Filter available datasets</label>
+                <div className="relative px-3 py-3">
+                  <Search className="pointer-events-none absolute left-6 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+                  <input id="analyst-dataset-search" className={`${inputClass} py-2 pl-9`} type="search" value={datasetSearch} onChange={(event) => setDatasetSearch(event.target.value)} placeholder="Find a dataset" />
+                </div>
+                <div className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 pb-3">
+                  {datasetsLoading ? <p className="px-2 py-3 text-xs text-slate-500">Loading datasets…</p> : filteredDatasets.map((dataset) => {
+                    const selected = selectedConversationIds.has(dataset.dataset_id)
+                    const atLimit = (activeChat?.selectedDatasetIds?.length || 0) >= 5
+                    return (
+                      <label key={dataset.dataset_id} className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2.5 ${selected ? 'border-violet-200 bg-violet-50/70' : 'border-transparent hover:bg-slate-50'} ${!activeChat ? 'cursor-not-allowed opacity-50' : ''}`}>
+                        <input className="mt-0.5 size-4 accent-violet-700" type="checkbox" checked={selected} disabled={!activeChat || (!selected && atLimit)} onChange={(event) => setDatasetSelected(dataset.dataset_id, event.target.checked)} />
+                        <span className="min-w-0">
+                          <span className="block truncate text-xs font-medium text-slate-800">{getDatasetLabel(dataset)}</span>
+                          <span className="mt-1 block text-[11px] text-slate-500">{formatNumber(dataset.row_count)} rows · {formatNumber(dataset.column_count)} columns</span>
+                        </span>
+                      </label>
+                    )
+                  })}
+                  {!datasetsLoading && filteredDatasets.length === 0 && <p className="px-2 py-3 text-xs text-slate-500">{datasets.length ? 'No matching datasets.' : 'Upload a spreadsheet to begin.'}</p>}
+                </div>
+                {chatError && <p className="border-t border-rose-100 px-4 py-2 text-xs text-rose-700" role="alert">{chatError}</p>}
+              </aside>
+            </div>
+          )}
+
+          {activePage === 'sql' && (
+            <div className="space-y-6">
+              <PageHeading
+                eyebrow="Query workspace"
+                title="SQL Studio"
+                description="Describe the analysis you need. The existing backend generates a read-only SQL plan, validates it, and executes it against the selected datasets."
+              />
+              <div className="grid gap-5 xl:grid-cols-[minmax(0,1.1fr)_minmax(300px,0.9fr)]">
+                <Card className="p-5">
+                  <div className="mb-4 flex items-start justify-between gap-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900">Analysis request</h2>
+                      <p className="mt-1 text-xs leading-5 text-slate-500">Choose datasets in AI Analyst, then describe what you want to calculate.</p>
+                    </div>
+                    <Badge tone="violet">Read-only SQL</Badge>
+                  </div>
+                  {!activeChat && (
+                    <Alert className="mb-4" title="No active conversation">
+                      <span>Start a conversation to select datasets for SQL analysis.</span>
+                      <Button className="ml-3" size="sm" onClick={createNewChat}>Create chat</Button>
+                    </Alert>
+                  )}
+                  {activeChat && activeDatasets.length === 0 && (
+                    <Alert className="mb-4" title="Select datasets first">
+                      <Button size="sm" onClick={() => navigate('analyst')}>Choose datasets in AI Analyst</Button>
+                    </Alert>
+                  )}
+                  <label className="mb-2 block text-sm font-medium text-slate-700" htmlFor="sql-prompt">What should the query return?</label>
+                  <textarea
+                    id="sql-prompt"
+                    className={`${inputClass} min-h-36 resize-y font-mono text-sm`}
+                    value={sqlPrompt}
+                    onChange={(event) => setSqlPrompt(event.target.value)}
+                    placeholder="For example: Show the total sales by region, ordered from highest to lowest."
+                    disabled={sqlLoading}
+                  />
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs text-slate-500">{activeDatasets.length ? `${activeDatasets.length} dataset${activeDatasets.length === 1 ? '' : 's'} in scope` : 'No datasets in scope'}</span>
+                    <div className="flex gap-2">
+                      <Button onClick={() => { setSqlPrompt(''); setSqlAnalysis(null); setSqlError('') }} disabled={sqlLoading || (!sqlPrompt && !sqlAnalysis)}>Clear</Button>
+                      <Button variant="primary" onClick={() => runSQLAnalysis('analysis')} disabled={sqlLoading || !sqlPrompt.trim() || !activeDatasets.length}>
+                        {sqlLoading ? <><RefreshCw className="size-4 animate-spin" /> Running…</> : <><PlayIcon /> Generate & execute</>}
+                      </Button>
+                      <Button onClick={() => runSQLAnalysis('code_generation')} disabled={sqlLoading || !sqlPrompt.trim() || !activeDatasets.length}>
+                        Generate SQL only
+                      </Button>
+                    </div>
+                  </div>
+                  {sqlError && <Alert className="mt-4" title="SQL analysis failed">{sqlError}</Alert>}
+                  {sqlLoading && <LoadingState label="Generating and safely executing SQL…" />}
+                </Card>
+
+                <Card className="min-w-0 p-5">
+                  <div className="mb-4 flex items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900">Generated SQL</h2>
+                      <p className="mt-1 text-xs text-slate-500">SQL is generated and executed by the existing analysis service.</p>
+                    </div>
+                    {sqlAnalysis?.queries?.[0]?.sql && (
+                      <Button size="sm" onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(sqlAnalysis.queries.map((item) => item.sql).filter(Boolean).join('\n\n'))
+                        } catch {
+                          setSqlError('Could not copy SQL. Select and copy the query manually.')
+                        }
+                      }}>
+                        <Copy className="size-4" /> Copy SQL
+                      </Button>
+                    )}
+                  </div>
+                  {sqlAnalysis?.queries?.length ? (
+                    <div className="max-h-[34rem] space-y-4 overflow-auto">
+                      {sqlAnalysis.queries.map((query, index) => (
+                        <div key={query.query_id || index} className="overflow-hidden rounded-lg border border-slate-200">
+                          <div className="flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-3 py-2">
+                            <span className="truncate text-xs font-medium text-slate-200">{query.title || `Query ${index + 1}`}</span>
+                            <Badge tone={query.execution_status === 'success' ? 'success' : query.execution_status === 'failed' ? 'error' : 'neutral'}>{(query.execution_status || 'pending').replaceAll('_', ' ')}</Badge>
+                          </div>
+                          <pre className="max-w-full overflow-auto bg-slate-950 p-4 text-xs leading-5 text-slate-100"><code>{query.sql || 'No SQL was generated for this request.'}</code></pre>
+                          {query.error && <p className="border-t border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{query.error}</p>}
+                        </div>
+                      ))}
+                      <SQLAnalysisResults
+                        analysis={sqlAnalysis}
+                        onApproveRelationship={(relationship) => (
+                          approveAndRetrySQLRelationship(relationship, sqlAnalysis.original_prompt || sqlPrompt)
+                        )}
+                      />
+                    </div>
+                  ) : (
+                    <EmptyState icon={Code2} title="Your query will appear here" description="Write an analysis request and run it to see the generated SQL and real results." />
+                  )}
+                </Card>
               </div>
-              <button
-                type="button"
-                className="analyst-remove-file"
-                onClick={() => {
-                  setSelectedFile(null)
-                  setUploadError('')
-                  if (fileInputRef.current) fileInputRef.current.value = ''
-                }}
-                disabled={uploading}
-              >
-                Remove
-              </button>
-              <button
-                type="button"
-                className="primary-button analyst-upload-button"
-                onClick={handleUpload}
-                disabled={uploading}
-              >
-                {uploading
-                  ? uploadProgress >= 100
-                    ? 'Processing worksheets…'
-                    : `Uploading ${uploadProgress}%…`
-                  : uploadError ? 'Retry upload' : 'Upload and select'}
-              </button>
+              <p className="text-xs leading-5 text-slate-500">Direct execution of manually authored SQL is not exposed by the current API. This screen uses the existing natural-language SQL analysis endpoint, which validates and executes generated read-only queries.</p>
             </div>
           )}
 
-          {uploading && (
-            <progress
-              className="analyst-upload-progress"
-              value={uploadProgress}
-              max="100"
-              aria-label="Upload progress"
-            />
+          {activePage === 'knowledge' && (
+            <div className="space-y-5">
+              <PageHeading
+                eyebrow="Explore connections"
+                title="Knowledge Graph"
+                description="Inspect the live graph built from your uploaded datasets and their inferred relationships."
+              />
+              <Suspense fallback={<LoadingState label="Loading graph explorer…" />}>
+                <KnowledgeGraph chat={null} onQuery={(datasetId) => {
+                  if (!datasetId) return
+                  askAboutGraphDataset(datasetId)
+                }} />
+              </Suspense>
+            </div>
           )}
-          {uploadError && (
-            <p className="analyst-source-feedback error" role="alert">
-              {uploadError}
-            </p>
+
+          {activePage === 'settings' && (
+            <div className="space-y-6">
+              <PageHeading
+                eyebrow="Workspace"
+                title="Settings"
+                description="Configuration and service status supported by this deployment."
+              />
+              <Card>
+                <div className="border-b border-slate-100 px-5 py-4">
+                  <h2 className="text-sm font-semibold text-slate-900">Service status</h2>
+                  <p className="mt-1 text-xs text-slate-500">Live health information reported by FastAPI.</p>
+                </div>
+                <dl className="divide-y divide-slate-100">
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                    <dt className="text-sm text-slate-700">API</dt>
+                    <dd><Badge tone={apiStatus === 'connected' ? 'success' : apiStatus === 'checking' ? 'warning' : 'error'}>{apiStatus === 'connected' ? 'Connected' : apiStatus === 'checking' ? 'Checking' : 'Unavailable'}</Badge></dd>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                    <dt className="text-sm text-slate-700">SQLite database</dt>
+                    <dd className="text-sm text-slate-500">{health?.checks?.sqlite?.status || 'Status not reported'}</dd>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                    <dt className="text-sm text-slate-700">Knowledge graph store</dt>
+                    <dd className="text-sm text-slate-500">{health?.checks?.neo4j?.configured ? 'Configured' : 'SQLite graph available'}</dd>
+                  </div>
+                </dl>
+              </Card>
+              <Card className="p-5">
+                <h2 className="text-sm font-semibold text-slate-900">Data and configuration</h2>
+                <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
+                  CSV and Excel uploads are supported up to 10 MB. Database paths, AI provider credentials, and deployment settings are managed by the server environment and are not exposed in this UI. This installation does not provide user profile or preference controls.
+                </p>
+                <Button className="mt-4" onClick={() => { setHealth(null); checkHealth().then(setHealth).then(() => setApiStatus('connected')).catch(() => setApiStatus('disconnected')) }}>
+                  <RefreshCw className="size-4" /> Refresh status
+                </Button>
+              </Card>
+            </div>
           )}
-          {uploadSuccess && (
-            <p className="analyst-source-feedback success" role="status">
-              {uploadSuccess}
-            </p>
-          )}
-        </div>
-
-        <textarea
-          value={chatInput}
-          onChange={(event) => setChatInput(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey) {
-              event.preventDefault()
-              event.currentTarget.form?.requestSubmit()
-            }
-          }}
-          placeholder="Ask a question about your selected sheets…"
-          rows={2}
-          disabled={chatLoading || sqlLoading}
-          aria-label="Ask a question about selected sheets"
-        />
-        <div className="chat-composer-actions">
-          <span>Enter to ask · Shift + Enter for a new line</span>
-          <div>
-            <button
-              type="button"
-              className={`chat-attachment-toggle ${sourceToolsOpen ? 'active' : ''}`}
-              onClick={() => {
-                setSourceToolsOpen((open) => !open)
-                if (sourceToolsOpen) setDatasetPickerOpen(false)
-              }}
-              disabled={uploading}
-              aria-label={sourceToolsOpen ? 'Hide file selection controls' : 'Show file selection controls'}
-              aria-expanded={sourceToolsOpen}
-              aria-controls="chat-source-panel"
-              title={sourceToolsOpen ? 'Hide spreadsheet controls' : 'Attach or select spreadsheets'}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="m21.4 11.1-8.5 8.5a5.7 5.7 0 0 1-8.1-8.1l9.2-9.2a3.8 3.8 0 0 1 5.4 5.4l-9.2 9.2a1.9 1.9 0 0 1-2.7-2.7l8.5-8.5" />
-              </svg>
-              <span className="chat-attachment-label">Files</span>
-              <span className="chat-attachment-count">
-                {activeChatDatasets.length}
-              </span>
-            </button>
-            <button
-              className="secondary-button"
-              type="button"
-              disabled={chatLoading || sqlLoading || !chatInput.trim() || !activeChatDatasets.length}
-              onClick={() => runSqlQuestion(chatInput, 'analysis')}
-            >
-              {sqlLoading ? 'Working…' : '⌘ Analyze with SQL'}
-            </button>
-            <button
-              className="secondary-button"
-              type="button"
-              disabled={chatLoading || sqlLoading || !chatInput.trim() || !activeChatDatasets.length}
-              onClick={() => runSqlQuestion(chatInput, 'code_generation')}
-            >
-              Generate SQL code
-            </button>
-            {chatLoading || sqlLoading ? (
-              <button
-                className="chat-stop-button"
-                type="button"
-                onClick={stopCurrentRequest}
-                aria-label="Stop the current response"
-                title="Stop the current response"
-              >
-                <span aria-hidden="true">■</span> Stop
-              </button>
-            ) : (
-              <button
-                className="primary-button"
-                type="submit"
-                disabled={!chatInput.trim() || !activeChatDatasets.length}
-              >
-                Ask question ↑
-              </button>
-            )}
-          </div>
-        </div>
-        {!activeChatDatasets.length && (
-          <p className="chat-selection-hint">
-            Select at least one spreadsheet or upload a file to ask a question.
-          </p>
-        )}
-      </form>
-    </div>
-
-    <ChatContextPanel
-      chatId={activeChat?.id}
-      datasets={activeChatDatasets}
-      question={evidenceQuestion}
-      sources={latestAnswerMessage?.sources || EMPTY_SOURCES}
-      sqlQuery={latestSQLQuery}
-      tab={contextTab}
-      onTabChange={setContextTab}
-      onManageSheets={() => openPage('datasets')}
-    />
-  </section>
-)}
-
-{activePage === 'knowledge' && (
-  <KnowledgeGraph
-    chat={activeChat}
-    onQuery={(datasetId) => {
-      if (datasetId && activeChat) {
-        updateChat(activeChat.id, (chat) => ({
-          ...chat,
-          datasetId,
-          updatedAt: new Date().toISOString(),
-        }))
-      }
-      setActivePage('analyst')
-    }}
-  />
-)}
-
-{activePage !== 'overview' &&
-activePage !== 'datasets' &&
-activePage !== 'analyst' &&
-activePage !== 'knowledge' && (
-    <section className="placeholder-page">
-      <span className="placeholder-icon">
-        {navigation.flatMap((group) => group.items)
-          .find((item) => item.id === activePage)?.icon || '⚙'}
-      </span>
-      <p className="eyebrow">GRAPHSHEET AI WORKSPACE</p>
-      <h1>{pageNames[activePage]}</h1>
-      <p className="placeholder-description">
-        This workspace will be connected in a later step.
-      </p>
-      <button
-        className="primary-button"
-        onClick={() => openPage('overview')}
-      >
-        Back to overview
-      </button>
-    </section>
-  )}
-
-
-
-          <footer className="page-footer">
-            <span>
-              GraphSheet AI <span className="footer-dot">·</span> Data
-              intelligence workspace
-            </span>
-            <span>Local development</span>
-          </footer>
         </div>
       </main>
+
+      {datasetDetails && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-6" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDatasetDetails(null) }}>
+          <section className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl bg-white shadow-xl" role="dialog" aria-modal="true" aria-labelledby="dataset-detail-title">
+            <header className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4">
+              <div className="min-w-0">
+                <p className="text-xs font-medium uppercase tracking-wide text-violet-700">{datasetDetails.tab === 'preview' ? 'Data preview' : 'Schema inspection'}</p>
+                <h2 className="mt-1 truncate text-base font-semibold text-slate-900" id="dataset-detail-title">{getDatasetLabel(datasetDetails.dataset)}</h2>
+              </div>
+              <button type="button" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-violet-600" onClick={() => setDatasetDetails(null)} aria-label="Close dataset details"><X className="size-5" /></button>
+            </header>
+            <div className="flex gap-2 border-b border-slate-100 px-5 py-3">
+              <Button size="sm" variant={datasetDetails.tab === 'preview' ? 'primary' : 'secondary'} onClick={() => setDatasetDetails((current) => ({ ...current, tab: 'preview' }))}><Table2 className="size-4" /> Preview</Button>
+              <Button size="sm" variant={datasetDetails.tab === 'schema' ? 'primary' : 'secondary'} onClick={() => setDatasetDetails((current) => ({ ...current, tab: 'schema' }))}><Code2 className="size-4" /> Schema</Button>
+            </div>
+            <div className="min-h-40 flex-1 overflow-auto p-4 sm:p-5">
+              {datasetDetails.loading ? <LoadingState label="Loading dataset details…" /> : datasetDetails.error ? <Alert title="Some details could not be loaded">{datasetDetails.error}</Alert> : datasetDetails.tab === 'preview' ? (
+                <Table
+                  columns={datasetDetails.preview?.rows?.length ? Object.keys(datasetDetails.preview.rows[0]) : []}
+                  rows={datasetDetails.preview?.rows || []}
+                  emptyMessage="No preview rows are available for this dataset."
+                />
+              ) : (
+                <div className="overflow-hidden rounded-lg border border-slate-200">
+                  <table className="w-full min-w-[520px] text-left text-sm">
+                    <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-3">Column</th><th className="px-4 py-3">Type</th><th className="px-4 py-3">Nulls</th><th className="px-4 py-3">Unique values</th><th className="px-4 py-3">Key</th></tr></thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(datasetDetails.schema?.columns || []).map((column) => (
+                        <tr key={column.name}>
+                          <td className="px-4 py-3 font-medium text-slate-800">{column.name}</td>
+                          <td className="px-4 py-3 text-slate-600">{column.sqlite_type || 'UNKNOWN'}</td>
+                          <td className="px-4 py-3 text-slate-600">{formatNumber(column.null_count)}</td>
+                          <td className="px-4 py-3 text-slate-600">{formatNumber(column.unique_count)}</td>
+                          <td className="px-4 py-3">{column.is_potential_key ? <Badge tone="success"><Check className="mr-1 size-3" /> Candidate</Badge> : <span className="text-slate-400">—</span>}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {!datasetDetails.schema?.columns?.length && <EmptyState icon={Code2} title="Schema unavailable" description="The API did not return column details for this dataset." />}
+                </div>
+              )}
+            </div>
+            <footer className="flex flex-wrap justify-between gap-2 border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
+              <span>{formatNumber(datasetDetails.dataset.row_count)} rows · {formatNumber(datasetDetails.dataset.column_count)} columns</span>
+              <span>{datasetDetails.schema?.table_name || datasetDetails.dataset.table_name || ''}</span>
+            </footer>
+          </section>
+        </div>
+      )}
     </div>
   )
+}
 
-
-
+function PlayIcon() {
+  return <ArrowRight className="size-4" aria-hidden="true" />
 }
 
 export default App

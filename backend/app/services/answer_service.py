@@ -109,10 +109,22 @@ def _parse_structured_answer(text: str) -> dict[str, Any] | None:
     except (json.JSONDecodeError, TypeError):
         return None
 
-    def normalize_table_rows(table: Any) -> None:
-        """Normalize model-produced row objects into the list format expected by the UI."""
+    def normalize_table(table: Any) -> None:
+        """Normalize object-keyed table fields into the list format expected by the UI."""
         if not isinstance(table, dict):
             return
+        columns = table.get("columns")
+        if isinstance(columns, dict):
+            table["columns"] = [
+                (
+                    {"key": key, **column}
+                    if isinstance(column, dict) and "key" not in column
+                    else column
+                    if isinstance(column, dict)
+                    else {"key": key, "label": str(column)}
+                )
+                for key, column in columns.items()
+            ]
         rows = table.get("rows")
         if isinstance(rows, dict):
             table["rows"] = list(rows.values())
@@ -121,12 +133,18 @@ def _parse_structured_answer(text: str) -> dict[str, Any] | None:
         for section in payload["sections"]:
             if not isinstance(section, dict):
                 continue
-            normalize_table_rows(section.get("table"))
+            normalize_table(section.get("table"))
             subtables = section.get("subtables", [])
             if isinstance(subtables, list):
                 for subtable in subtables:
                     if isinstance(subtable, dict):
-                        normalize_table_rows(subtable.get("table"))
+                        normalize_table(subtable.get("table"))
+        evidence = payload.get("evidence")
+        if isinstance(evidence, list):
+            payload["evidence"] = [
+                {"source": item} if isinstance(item, str) else item
+                for item in evidence
+            ]
 
     try:
         parsed = StructuredAnswer.model_validate(payload)
@@ -135,6 +153,28 @@ def _parse_structured_answer(text: str) -> dict[str, Any] | None:
     if not parsed.summary.strip():
         return None
     return parsed.model_dump(mode="json")
+
+
+def _readable_answer_text(text: str) -> str:
+    """Prefer a JSON answer's summary over exposing its serialized payload."""
+    candidate = text.strip()
+    if candidate.startswith("```"):
+        candidate = re.sub(r"^```(?:json)?\s*|\s*```$", "", candidate)
+    try:
+        payload = json.loads(candidate)
+    except (json.JSONDecodeError, TypeError):
+        if candidate.startswith(("{", "[")):
+            return ""
+        return text.strip()
+    if isinstance(payload, dict):
+        for field in ("summary", "answer"):
+            summary = payload.get(field)
+            if isinstance(summary, str) and summary.strip():
+                return summary.strip()
+        return ""
+    if isinstance(payload, str):
+        return payload.strip()
+    return ""
 
 
 def _is_contextual_followup(query: str) -> bool:
@@ -931,7 +971,7 @@ Earlier messages in this chat:
     summary = (
         parsed_answer["summary"]
         if parsed_answer is not None
-        else answer_text.strip()
+        else _readable_answer_text(answer_text)
     )
     if not summary:
         raise AnswerServiceError(
@@ -1342,6 +1382,8 @@ Earlier messages in this chat:
                 for chunk in chunks
             ]
             answer = structured_answer["summary"]
+        else:
+            answer = _readable_answer_text(answer)
     except LLMProviderError as exc:
         logger.exception(
             "All LLM providers failed for dataset_id=%s (code=%s).",
@@ -1439,6 +1481,13 @@ Earlier messages in this chat:
             code="LLM_GENERATION_FAILED",
             http_status=502,
         ) from exc
+
+    if not answer.strip():
+        raise AnswerServiceError(
+            "The configured LLM provider returned an unreadable structured answer.",
+            code="LLM_GENERATION_FAILED",
+            http_status=502,
+        )
 
     return {
         "status": "success",

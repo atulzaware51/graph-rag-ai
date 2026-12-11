@@ -104,6 +104,21 @@ class GraphServiceError(Exception):
         self.retry_after_seconds = retry_after_seconds
 
 
+def _empty_graph() -> dict[str, Any]:
+    """Return the public graph shape when the workspace has no stored sheets."""
+    return {
+        "status": "success",
+        "dataset_count": 0,
+        "relationship_candidate_count": 0,
+        "candidate_relationships": [],
+        "node_count": 0,
+        "edge_count": 0,
+        "nodes": [],
+        "edges": [],
+        "graph_store": "sqlite",
+    }
+
+
 def build_graph_for_scope(
     _scope_id: str,
     dataset_ids: list[str],
@@ -128,6 +143,8 @@ def build_graph_from_database(
     """Build a graph from selected stored schemas, profiles, and inferred links."""
 
     database = Path(database_path)
+    if not database.is_file():
+        return _empty_graph()
 
     try:
         stored_datasets = list_datasets(database)
@@ -154,6 +171,9 @@ def build_graph_from_database(
                 raise GraphServiceError(
                     "One or more selected datasets do not exist."
                 )
+
+        if not stored_datasets:
+            return _empty_graph()
 
         graph_datasets: list[dict[str, Any]] = []
 

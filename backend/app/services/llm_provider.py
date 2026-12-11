@@ -30,8 +30,8 @@ OPENAI_COMPATIBLE_ENDPOINTS = {
     "mistral": "https://api.mistral.ai/v1/chat/completions",
 }
 PROVIDER_SETTINGS = {
-    "gemini": ("GEMINI_API_KEY", "GEMINI_MODEL", "gemini-2.5-flash"),
-    "groq": ("GROQ_API_KEY", "GROQ_MODEL", "llama-3.3-70b-versatile"),
+    "gemini": ("GEMINI_API_KEY", "GEMINI_MODEL", "gemini-flash-lite-latest"),
+    "groq": ("GROQ_API_KEY", "GROQ_MODEL", "openai/gpt-oss-20b"),
     "mistral": ("MISTRAL_API_KEY", "MISTRAL_MODEL", "mistral-small-latest"),
 }
 

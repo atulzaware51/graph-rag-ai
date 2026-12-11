@@ -1,0 +1,84 @@
+.analyst-mode .analyst-workspace {
+  min-width: 0;
+  min-height: 0;
+}
+
+.analyst-mode .analyst-workspace.context-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.analyst-mode .analyst-main {
+  min-width: 0;
+  min-height: 0;
+}
+
+.analyst-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.context-toggle-button {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  color: inherit;
+  background: transparent;
+  font-size: 11px;
+}
+
+.context-toggle-button:hover {
+  background: var(--color-surface-alt);
+}
+
+.analyst-mode .analyst-main .chat-message {
+  width: 100%;
+  max-width: min(100%, 780px);
+  margin-right: auto;
+  margin-left: auto;
+}
+
+.analyst-mode .analyst-composer {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.analyst-mode .analyst-composer > div:nth-of-type(2) {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 850px) {
+  .analyst-mode .analyst-workspace:not(.context-collapsed) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .analyst-mode .chat-context-panel {
+    max-height: 520px;
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 720px) {
+  .analyst-header-actions {
+    gap: 5px;
+  }
+
+  .context-toggle-button span {
+    display: none;
+  }
+
+  .context-toggle-button {
+    width: 32px;
+    padding: 5px;
+  }
+
+  .analyst-mode .analyst-composer > .selected-sheet-strip {
+    max-width: 100%;
+  }
+}

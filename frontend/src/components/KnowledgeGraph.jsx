@@ -184,7 +184,9 @@ export default function KnowledgeGraph({ chat, onQuery }) {
         <div>
           <h2>{chat?.title || 'Knowledge Graph Explorer'}</h2>
           <p>
-            Chat graph: uploaded sheets, their entities, queries, and results.
+            {chat
+              ? 'Conversation activity, selected sheets, and query results.'
+              : 'Datasets, columns, and inferred relationships in this workspace.'}
           </p>
         </div>
 
@@ -376,7 +378,11 @@ export default function KnowledgeGraph({ chat, onQuery }) {
               {selectedNode.table_name && (
                 <>
                   <dt>Table name</dt>
-                  <dd>{selectedNode.table_name}</dd>
+                  <dd>
+                    {selectedNode.type === 'Dataset' && selectedNode.label
+                      ? selectedNode.label.replace(/\.[^.]+$/, '')
+                      : selectedNode.table_name}
+                  </dd>
                 </>
               )}
 

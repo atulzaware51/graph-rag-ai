@@ -11,6 +11,7 @@ async function request(endpoint, options = {}) {
     if (error?.name === 'AbortError') throw error
     throw new Error(
       'Cannot connect to the API. Check that FastAPI is running on port 8001.',
+      { cause: error },
     )
   }
 
@@ -24,7 +25,7 @@ async function request(endpoint, options = {}) {
       : await response.text()
   } catch (error) {
     if (error?.name === 'AbortError') throw error
-    throw new Error('The server returned an invalid response.')
+    throw new Error('The server returned an invalid response.', { cause: error })
   }
 
   if (!response.ok) {
@@ -318,9 +319,9 @@ export function getDatasetSchema(datasetId) {
 }
 
 // Retrieve a preview of the dataset rows.
-export function getDatasetPreview(datasetId) {
+export function getDatasetPreview(datasetId, limit = 10) {
   return request(
-    `/datasets/${encodeURIComponent(datasetId)}/preview`,
+    `/datasets/${encodeURIComponent(datasetId)}/preview?limit=${encodeURIComponent(limit)}`,
   )
 }
 

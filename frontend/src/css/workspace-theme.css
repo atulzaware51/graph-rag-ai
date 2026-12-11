@@ -1,0 +1,569 @@
+:root {
+  color-scheme: light;
+  --color-primary: #0e9f7d;
+  --color-primary-hover: #087f68;
+  --color-primary-glow: rgb(14 159 125 / 16%);
+  --color-secondary: #477d72;
+  --color-bg: #f3f7f6;
+  --color-surface: #fff;
+  --color-surface-alt: #f7faf9;
+  --color-text: #1d3934;
+  --color-text-secondary: #5a716c;
+  --color-text-muted: #81938f;
+  --color-border: #dfe9e5;
+  --color-border-soft: #eaf0ed;
+  --bg-base: #f3f7f6;
+  --bg-panel: #fff;
+  --bg-surface: #f7faf9;
+  --bg-surface-hover: #edf6f2;
+  --surface: #fff;
+  --surface-raised: #f8fbf9;
+  --border: #dfe9e5;
+  --border-light: #dfe9e5;
+  --border-soft: #eaf0ed;
+  --text-primary: #1d3934;
+  --text-secondary: #5a716c;
+  --text-muted: #81938f;
+  --primary: #0e9f7d;
+  --primary-hover: #087f68;
+  --accent: #0e9f7d;
+  --accent-soft: rgb(14 159 125 / 10%);
+  --success: #16835f;
+  --border-focus: #0e9f7d;
+}
+
+.app-shell:not(.analyst-mode) {
+  color: #1d3934;
+  background: #f3f7f6;
+}
+
+.app-shell:not(.analyst-mode) .sidebar {
+  color: #294740;
+  background: #fff;
+  border-right: 1px solid #e1ebe7;
+  box-shadow: 2px 0 14px rgb(26 72 59 / 4%);
+}
+
+.app-shell:not(.analyst-mode) .brand-copy strong,
+.app-shell:not(.analyst-mode) .workspace-copy strong {
+  color: #1d3934;
+}
+
+.app-shell:not(.analyst-mode) .brand-copy small,
+.app-shell:not(.analyst-mode) .workspace-copy small,
+.app-shell:not(.analyst-mode) .switcher-arrow,
+.app-shell:not(.analyst-mode) .profile-copy small,
+.app-shell:not(.analyst-mode) .profile-menu {
+  color: #718780;
+}
+
+.app-shell:not(.analyst-mode) .brand-mark,
+.app-shell:not(.analyst-mode) .workspace-avatar,
+.app-shell:not(.analyst-mode) .profile-avatar {
+  color: #fff;
+  background: linear-gradient(145deg, #18b28d, #087f70);
+  box-shadow: 0 4px 11px rgb(12 144 112 / 16%);
+}
+
+.app-shell:not(.analyst-mode) .workspace-switcher {
+  border-color: #e3ece8;
+  background: #f8fbf9;
+}
+
+.app-shell:not(.analyst-mode) .workspace-switcher:hover {
+  border-color: #b7d9cd;
+  background: #f1f8f5;
+}
+
+.app-shell:not(.analyst-mode) .nav-heading,
+.app-shell:not(.analyst-mode) .chat-history-heading {
+  color: #7b8e88;
+}
+
+.app-shell:not(.analyst-mode) .nav-item {
+  color: #506961;
+}
+
+.app-shell:not(.analyst-mode) .nav-item:hover,
+.app-shell:not(.analyst-mode) .chat-history-row:hover {
+  color: #24554a;
+  background: #f1f7f4;
+}
+
+.app-shell:not(.analyst-mode) .nav-item.active {
+  color: #126d58;
+  background: #e8f6f0;
+  border-color: #d3ebe1;
+  box-shadow: inset 3px 0 #13a17d;
+}
+
+.app-shell:not(.analyst-mode) .nav-item.active .nav-icon,
+.app-shell:not(.analyst-mode) .nav-icon {
+  color: #30836f;
+}
+
+.app-shell:not(.analyst-mode) .chat-history,
+.app-shell:not(.analyst-mode) .sidebar-bottom {
+  border-color: #e6eeea;
+}
+
+.app-shell:not(.analyst-mode) .chat-history-item {
+  color: #536b64;
+}
+
+.app-shell:not(.analyst-mode) .chat-history-row.active {
+  background: #eaf6f1;
+}
+
+.app-shell:not(.analyst-mode) .chat-history-row.active .chat-history-item,
+.app-shell:not(.analyst-mode) .profile-copy strong {
+  color: #245348;
+}
+
+.app-shell:not(.analyst-mode) .chat-delete-button,
+.app-shell:not(.analyst-mode) .connection-status,
+.app-shell:not(.analyst-mode) .connection-status strong {
+  color: #5d746d;
+}
+
+.app-shell:not(.analyst-mode) .profile:hover {
+  background: #f3f8f5;
+}
+
+.app-shell:not(.analyst-mode) .main-panel {
+  color: #1d3934;
+  background: #f3f7f6;
+}
+
+.app-shell:not(.analyst-mode) .topbar {
+  border-bottom-color: #e1ebe7;
+  background: rgb(255 255 255 / 96%);
+  box-shadow: 0 2px 9px rgb(32 76 63 / 3%);
+}
+
+.app-shell:not(.analyst-mode) .breadcrumbs strong,
+.app-shell:not(.analyst-mode) .section-heading h2 {
+  color: #24463e;
+}
+
+.app-shell:not(.analyst-mode) .environment-label {
+  color: #4e6b62;
+  border-color: #e0ebe6;
+  background: #f7faf8;
+}
+
+.app-shell:not(.analyst-mode) .page-content {
+  min-height: 0;
+}
+
+.app-shell:not(.analyst-mode) .section-block,
+.app-shell:not(.analyst-mode) .metric-card,
+.app-shell:not(.analyst-mode) .feature-card,
+.app-shell:not(.analyst-mode) .upload-panel,
+.app-shell:not(.analyst-mode) .dataset-page-section {
+  border-color: #e0eae5;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 4px 16px rgb(32 76 63 / 4%);
+}
+
+.app-shell:not(.analyst-mode) .section-block {
+  margin-top: 24px;
+}
+
+.app-shell:not(.analyst-mode) .section-heading {
+  border-bottom-color: #e9f0ed;
+}
+
+.app-shell:not(.analyst-mode) .section-heading h2,
+.app-shell:not(.analyst-mode) .welcome-section h1,
+.app-shell:not(.analyst-mode) .metric-value,
+.app-shell:not(.analyst-mode) .feature-title {
+  color: #24463e;
+}
+
+.app-shell:not(.analyst-mode) .section-heading p,
+.app-shell:not(.analyst-mode) .metric-card p,
+.app-shell:not(.analyst-mode) .feature-description {
+  color: #71837d;
+}
+
+.app-shell:not(.analyst-mode) .welcome-section {
+  border-color: #d9eae2;
+  border-radius: 16px;
+  background: linear-gradient(115deg, #eaf6f0, #f8fbf9 78%);
+}
+
+.app-shell:not(.analyst-mode) .welcome-symbol {
+  border-color: #cbe5d8;
+  background: radial-gradient(circle, #d9f1e4, #eff8f2 70%);
+  box-shadow: 0 0 44px rgb(27 143 101 / 11%);
+}
+
+.app-shell:not(.analyst-mode) .welcome-symbol .symbol-line {
+  background: #8bc6aa;
+}
+
+.app-shell:not(.analyst-mode) .welcome-symbol .symbol-node {
+  background: #168d6b;
+  box-shadow: 0 0 0 4px rgb(22 141 107 / 10%);
+}
+
+.app-shell:not(.analyst-mode) .welcome-symbol .symbol-core {
+  border: 1px solid #0b896b;
+  color: #fff;
+  background: #0e9f7d;
+  box-shadow: 0 0 24px rgb(14 159 125 / 30%);
+}
+
+.app-shell:not(.analyst-mode) .welcome-section h1 span,
+.app-shell:not(.analyst-mode) .eyebrow,
+.app-shell:not(.analyst-mode) .ai-label {
+  color: #138b6d;
+}
+
+.app-shell:not(.analyst-mode) .welcome-description,
+.app-shell:not(.analyst-mode) .form-hint {
+  color: #5e756d;
+}
+
+.app-shell:not(.analyst-mode) .metric-card:hover,
+.app-shell:not(.analyst-mode) .feature-card:hover {
+  border-color: #b9daca;
+  background: #fbfdfc;
+  box-shadow: 0 9px 24px rgb(26 97 73 / 8%);
+}
+
+.app-shell:not(.analyst-mode) .metric-icon.blue,
+.app-shell:not(.analyst-mode) .feature-card > div:first-child {
+  color: #138b6d;
+  background: #e8f6ef;
+}
+
+.app-shell:not(.analyst-mode) .primary-button,
+.app-shell:not(.analyst-mode) .question-form button,
+.app-shell:not(.analyst-mode) .kg-query-button {
+  border-color: #0c8b70;
+  color: #fff;
+  background: #0e9f7d;
+  box-shadow: 0 3px 9px rgb(14 159 125 / 15%);
+}
+
+.app-shell:not(.analyst-mode) .primary-button:hover:not(:disabled),
+.app-shell:not(.analyst-mode) .question-form button:hover:not(:disabled),
+.app-shell:not(.analyst-mode) .kg-query-button:hover {
+  background: #087f68;
+  box-shadow: 0 5px 13px rgb(14 159 125 / 19%);
+}
+
+.app-shell:not(.analyst-mode) .primary-button:disabled,
+.app-shell:not(.analyst-mode) .secondary-button:disabled {
+  color: #8b9b95;
+  background: #f0f4f2;
+  border-color: #e3eae6;
+  box-shadow: none;
+}
+
+.app-shell:not(.analyst-mode) .secondary-button,
+.app-shell:not(.analyst-mode) .kg-reset,
+.app-shell:not(.analyst-mode) .kg-status button {
+  border-color: #dce8e2;
+  color: #416258;
+  background: #fff;
+}
+
+.app-shell:not(.analyst-mode) .secondary-button:hover:not(:disabled),
+.app-shell:not(.analyst-mode) .kg-reset:hover,
+.app-shell:not(.analyst-mode) .kg-status button:hover {
+  border-color: #aed2c2;
+  color: #176f58;
+  background: #f0f8f4;
+}
+
+.app-shell:not(.analyst-mode) .question-form,
+.app-shell:not(.analyst-mode) .kg-toolbar input,
+.app-shell:not(.analyst-mode) .kg-toolbar select {
+  border-color: #dfe9e5;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.app-shell:not(.analyst-mode) .question-form:focus-within,
+.app-shell:not(.analyst-mode) .kg-toolbar input:focus,
+.app-shell:not(.analyst-mode) .kg-toolbar select:focus {
+  border-color: #78bda5;
+  outline: none;
+  box-shadow: 0 0 0 3px rgb(14 159 125 / 10%);
+}
+
+.app-shell:not(.analyst-mode) .dataset-page-intro {
+  border-color: #d9eae2;
+  border-radius: 14px;
+  background: linear-gradient(110deg, #eaf6f0, #f8fbf9);
+}
+
+.app-shell:not(.analyst-mode) .dataset-page-intro .eyebrow {
+  color: #138b6d;
+}
+
+.app-shell:not(.analyst-mode) .dataset-page-intro h1 {
+  color: #24463e;
+}
+
+.app-shell:not(.analyst-mode) .dataset-page-intro > p:not(.eyebrow) {
+  color: #60766e;
+}
+
+.app-shell:not(.analyst-mode) .upload-dropzone {
+  border-color: #a9cdbd;
+  border-radius: 12px;
+  color: #365d50;
+  background: #f6fbf8;
+}
+
+.app-shell:not(.analyst-mode) .upload-dropzone:hover,
+.app-shell:not(.analyst-mode) .upload-dropzone:focus-within {
+  border-color: #51a78a;
+  background: #eef8f3;
+}
+
+.app-shell:not(.analyst-mode) .upload-dropzone-icon {
+  color: #138b6d;
+  background: #e5f4ed;
+}
+
+.app-shell:not(.analyst-mode) .upload-dropzone-copy strong {
+  color: #31574b;
+}
+
+.app-shell:not(.analyst-mode) .upload-browse-button {
+  border-color: #d5e6dd;
+  color: #3d6557;
+}
+
+.app-shell:not(.analyst-mode) .dataset-table-wrap,
+.app-shell:not(.analyst-mode) .dataset-page-section > div[style*="overflowX"] {
+  border-color: #e0eae5 !important;
+}
+
+.app-shell:not(.analyst-mode) .dataset-table th {
+  color: #536d63;
+  background: #f4f8f6;
+  border-bottom-color: #e3ece7;
+}
+
+.app-shell:not(.analyst-mode) .dataset-table td {
+  color: #536d63;
+  border-bottom-color: #edf2ef;
+}
+
+.app-shell:not(.analyst-mode) .dataset-table tbody tr:hover {
+  background: #f5faf7;
+}
+
+.app-shell:not(.analyst-mode) .dataset-table code {
+  color: #28725b !important;
+  background: #edf7f1;
+  border-color: #dcebe2;
+}
+
+.app-shell:not(.analyst-mode) .action-btn {
+  color: #5d786d;
+  border-radius: 8px;
+}
+
+.app-shell:not(.analyst-mode) .action-btn:hover {
+  color: #14785d;
+  background: #eaf6ef;
+}
+
+.app-shell:not(.analyst-mode) .action-btn[aria-label="Delete"]:hover {
+  color: #b54747;
+  background: #fff0ef;
+}
+
+.app-shell:not(.analyst-mode) .page-footer {
+  color: #81918b;
+  border-color: #e1ebe7;
+  background: #fff;
+}
+
+.app-shell:not(.analyst-mode) .placeholder-page {
+  color: #506b62;
+}
+
+.app-shell:not(.analyst-mode) .placeholder-page h1 {
+  color: #24463e;
+}
+
+.app-shell:not(.analyst-mode) .placeholder-description {
+  color: #71837d;
+}
+
+.app-shell:not(.analyst-mode) .kg-page {
+  color: #29483f;
+}
+
+.app-shell:not(.analyst-mode) .kg-header h2,
+.app-shell:not(.analyst-mode) .kg-stat strong,
+.app-shell:not(.analyst-mode) .kg-details h3,
+.app-shell:not(.analyst-mode) .kg-details dd,
+.app-shell:not(.analyst-mode) .kg-timeline span {
+  color: #29483f;
+}
+
+.app-shell:not(.analyst-mode) .kg-header p,
+.app-shell:not(.analyst-mode) .kg-stat span,
+.app-shell:not(.analyst-mode) .kg-legend,
+.app-shell:not(.analyst-mode) .kg-timeline time,
+.app-shell:not(.analyst-mode) .kg-details dt,
+.app-shell:not(.analyst-mode) .kg-muted {
+  color: #6d8179;
+}
+
+.app-shell:not(.analyst-mode) .kg-stat,
+.app-shell:not(.analyst-mode) .kg-workspace,
+.app-shell:not(.analyst-mode) .kg-timeline li,
+.app-shell:not(.analyst-mode) .kg-status {
+  border-color: #e0eae5;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.app-shell:not(.analyst-mode) .kg-canvas {
+  background: #f7faf8;
+}
+
+.app-shell:not(.analyst-mode) .kg-details {
+  border-left-color: #e5eee9;
+  background: #fff;
+}
+
+.app-shell:not(.analyst-mode) .kg-query-button {
+  border: 1px solid #0c8b70;
+}
+
+.app-shell:not(.analyst-mode) .kg-graph-note,
+.app-shell:not(.analyst-mode) .kg-chat-label {
+  border-color: #d5ebe0;
+  background: #eff8f3;
+  color: #315e4f;
+}
+
+.app-shell:not(.analyst-mode) .kg-sql,
+.app-shell:not(.analyst-mode) .kg-result-data {
+  border: 1px solid #e0eae5;
+  border-radius: 8px;
+  background: #f7faf8;
+  color: #36584c;
+}
+
+.app-shell:not(.analyst-mode) :focus-visible {
+  outline-color: #0e9f7d;
+}
+
+.project-home {
+  --home-ink: #1d3934;
+  --home-muted: #5a716c;
+  --home-blue: #0e9f7d;
+  --home-border: #dfe9e5;
+  background:
+    radial-gradient(ellipse at 86% 9%, rgb(183 225 205 / 34%), transparent 34rem),
+    linear-gradient(180deg, #f7fbf8 0%, #fff 50%, #f4f8f5 100%);
+}
+
+.project-home .project-brand,
+.project-home .project-hero h1,
+.project-home .project-section-heading h2,
+.project-home .project-workflow-heading h2,
+.project-home .project-architecture h2 {
+  color: #24463e;
+}
+
+.project-home .project-brand strong,
+.project-home .project-eyebrow,
+.project-home .project-nav-links a:hover,
+.project-home .project-text-link:hover,
+.project-home .project-home-footer button:hover {
+  color: #138b6d;
+}
+
+.project-home .project-hero h1 span {
+  color: #138b6d;
+  background: none;
+  -webkit-text-fill-color: #138b6d;
+}
+
+.project-home .project-brand-mark,
+.project-home .project-nav-cta,
+.project-home .project-primary-cta {
+  border-color: #0c8b70;
+  background: #0e9f7d;
+  box-shadow: 0 5px 14px rgb(14 159 125 / 16%);
+}
+
+.project-home .project-nav-cta:hover,
+.project-home .project-primary-cta:hover {
+  background: #087f68;
+  box-shadow: 0 8px 18px rgb(14 159 125 / 21%);
+}
+
+.project-home .project-glass-card {
+  border-color: #e4eee8;
+  background: rgb(255 255 255 / 94%);
+  box-shadow: 0 22px 58px rgb(37 83 63 / 12%), 0 4px 14px rgb(37 83 63 / 5%);
+}
+
+.project-home .project-flow-icon,
+.project-home .project-question-icon,
+.project-home .stack-icon,
+.project-home .project-step-number,
+.project-home .project-capability-icon {
+  color: #187b61;
+  background: #e9f6ef;
+}
+
+.project-home .project-floating-node,
+.project-home .project-output-row svg {
+  color: #187b61;
+}
+
+.project-home .project-question-card,
+.project-home .project-architecture {
+  border-color: #d9eae2;
+  background: linear-gradient(110deg, #eff8f3, #fff);
+}
+
+.project-home .project-capability-card:hover {
+  border-color: #b9daca;
+  box-shadow: 0 12px 25px rgb(37 83 63 / 8%);
+}
+
+.project-home :focus-visible {
+  outline: 2px solid #0e9f7d;
+  outline-offset: 3px;
+}
+
+@media (max-width: 760px) {
+  .app-shell:not(.analyst-mode) .sidebar {
+    border-right: 0;
+    border-bottom: 1px solid #e1ebe7;
+    box-shadow: 0 2px 10px rgb(26 72 59 / 4%);
+  }
+
+  .app-shell:not(.analyst-mode) .kg-details {
+    border-top-color: #e5eee9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell *,
+  .project-home *,
+  .app-shell *::before,
+  .project-home *::before,
+  .app-shell *::after,
+  .project-home *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

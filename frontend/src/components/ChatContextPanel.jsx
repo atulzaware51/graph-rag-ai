@@ -163,6 +163,10 @@ export default function ChatContextPanel({
 
   return (
     <aside className="chat-context-panel" aria-label="Chat evidence and graph">
+      <div className="context-panel-heading">
+        <h2>Information Panel</h2>
+        <span className="context-panel-status" aria-label="Context updates with this conversation" />
+      </div>
       <div className="context-tabs" role="tablist" aria-label="Context views">
         <button
           type="button"
@@ -344,7 +348,7 @@ export default function ChatContextPanel({
         <div className="context-graph-view">
           <section className="context-section">
             <div className="context-section-heading">
-              <h3>Selected-sheet graph</h3>
+              <h3>Knowledge Graph</h3>
               <span>{visibleGraph.nodes.length} nodes</span>
             </div>
             {loading ? (

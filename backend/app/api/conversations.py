@@ -195,9 +195,15 @@ def get_conversation_graph_endpoint(conversation_id: str):
     """Return persisted graph nodes and edges for a conversation."""
     try:
         conversation = get_conversation(conversation_id)
-        dataset_ids = validate_dataset_ids(
-            conversation["selected_dataset_ids"]
-        )
+        try:
+            dataset_ids = validate_dataset_ids(
+                conversation["selected_dataset_ids"]
+            )
+        except ConversationStoreError as exc:
+            if "do not exist" not in str(exc):
+                raise
+            set_conversation_datasets(conversation_id, [])
+            dataset_ids = []
         graph = _selected_graph_context(
             conversation_id,
             dataset_ids,

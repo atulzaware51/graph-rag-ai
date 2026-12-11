@@ -1,0 +1,19 @@
+﻿services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    ports:
+      - "8000:8000"
+
+    environment:
+      PYTHONUNBUFFERED: "1"
+
+    volumes:
+      - graphsheet_data:/app/data
+
+    restart: unless-stopped
+
+volumes:
+  graphsheet_data:

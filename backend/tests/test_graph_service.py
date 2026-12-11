@@ -55,6 +55,42 @@ def test_build_graph_from_empty_database(tmp_path):
     assert result["edges"] == []
 
 
+def test_build_graph_when_database_has_not_been_initialized(tmp_path):
+    database_path = tmp_path / "not-created.db"
+
+    result = build_graph_from_database(database_path)
+
+    assert result == {
+        "status": "success",
+        "dataset_count": 0,
+        "relationship_candidate_count": 0,
+        "candidate_relationships": [],
+        "node_count": 0,
+        "edge_count": 0,
+        "nodes": [],
+        "edges": [],
+        "graph_store": "sqlite",
+    }
+    assert not database_path.exists()
+
+
+def test_build_graph_when_conversations_are_the_only_initialized_store(tmp_path):
+    database_path = tmp_path / "conversation-only.db"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            "CREATE TABLE conversations (conversation_id TEXT PRIMARY KEY)"
+        )
+
+    result = build_graph_from_database(database_path)
+
+    assert result["status"] == "success"
+    assert result["dataset_count"] == 0
+    assert result["node_count"] == 0
+    assert result["edge_count"] == 0
+    assert result["nodes"] == []
+    assert result["edges"] == []
+
+
 def test_graph_preserves_column_types_from_dataset_profile(tmp_path):
     source = tmp_path / "profile.csv"
     source.write_text("Product Name,Quantity\nLaptop,2\n", encoding="utf-8")

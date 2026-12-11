@@ -534,20 +534,40 @@ def test_answer_question_parses_structured_model_response(monkeypatch):
     assert result["structured_answer"]["evidence"][0]["chunk_id"] == "chunk-1"
 
 
-def test_structured_answer_normalizes_object_keyed_table_rows():
+def test_structured_answer_normalizes_object_keyed_table_columns_and_rows():
     parsed = answer_service._parse_structured_answer(
-        '{"answer_type":"text","summary":"Schema generated.",'
-        '"sections":[{"title":"DDL","table":{"columns":'
-        '[{"key":"table_name","label":"Table Name"}],"rows":'
-        '{"row_1":{"table_name":"Students"},'
-        '"row_2":{"table_name":"AcademicPerformance"}}}}]}'
+        '```json\n{"answer_type":"metric_value",'
+        '"summary":"The sheet contains 40 rows.",'
+        '"sections":[{"title":"Sheet overview","table":{"columns":'
+        '{"sheet_name":{"key":"sheet_name","label":"Sheet Name"},'
+        '"row_count":{"key":"row_count","label":"Row Count"}},'
+        '"rows":{"row_1":{"sheet_name":"Sales","row_count":40}}}}],'
+        '"evidence":["dataset:sheet-1"]}\n```'
     )
 
     assert parsed is not None
-    assert parsed["sections"][0]["table"]["rows"] == [
-        {"table_name": "Students"},
-        {"table_name": "AcademicPerformance"},
+    assert parsed["sections"][0]["table"]["columns"] == [
+        {"key": "sheet_name", "label": "Sheet Name"},
+        {"key": "row_count", "label": "Row Count"},
     ]
+    assert parsed["sections"][0]["table"]["rows"] == [
+        {"sheet_name": "Sales", "row_count": 40},
+    ]
+    assert parsed["evidence"] == [{"source": "dataset:sheet-1"}]
+
+
+def test_readable_answer_text_extracts_summary_from_fenced_json():
+    response = (
+        '```json\n{"summary":"There are 40 rows.",'
+        '"sections":[{"table":{"columns":{"row_count":"Row Count"}}}]}\n```'
+    )
+
+    assert answer_service._readable_answer_text(response) == "There are 40 rows."
+
+
+def test_readable_answer_text_does_not_expose_json_without_a_summary():
+    assert answer_service._readable_answer_text('{"sections":[]}') == ""
+    assert answer_service._readable_answer_text('{"summary":') == ""
 
 
 def test_followup_question_uses_recent_history_for_retrieval(monkeypatch):
