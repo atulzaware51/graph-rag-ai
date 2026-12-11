@@ -31,3 +31,10 @@ data/chroma/
 
 *.db-shm
 *.db-wal
+
+# Node.js dependencies
+node_modules/
+**/node_modules/
+
+# Audit/source dumps
+backend-api-source.txt
