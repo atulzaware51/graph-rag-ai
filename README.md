@@ -38,9 +38,9 @@ GraphSheet AI is a spreadsheet analysis application built with FastAPI, SQLite o
 - The Aura URI, username, and password are blank in `.env.example`; the app cannot connect to the user's instance until they are filled in locally. `AURA_INSTANCEID` and `AURA_INSTANCENAME` are optional dashboard metadata and are not used to authenticate.
 - Relationships are heuristic **candidates**, not verified foreign keys or approved relationships. They require matching names and overlapping values.
 - Schema profiling computes per-column distinct counts; large/complex datasets may take time even within the upload limits.
-- There is no authentication, authorization, or multi-user isolation. Run locally and do not expose the development server to an untrusted network.
+- HTTP-only session authentication and server-side dataset/conversation ownership checks are implemented. Run locally for testing and keep public deployment restricted to non-sensitive data until end-to-end security review is complete.
 ## WORKING OF THE PROJECT S
-<img width="8228" height="10656" alt="image" src="https://github.com/user-attachments/assets/7b5b0579-8265-4173-97ad-787c901ebc04" />
+<!-- <img width="8228" height="10656" alt="image" src="https://github.com/user-attachments/assets/7b5b0579-8265-4173-97ad-787c901ebc04" /> -->
 
 ## Windows PowerShell setup
 
@@ -272,5 +272,5 @@ CORS_ALLOW_ORIGINS=<your-render-or-custom-origin>
 | `NEO4J_DATABASE` | Optional Neo4j database | Optional | No |
 | `CORS_ALLOW_ORIGINS` | Exact allowed browser origins | Recommended | No |
 
-Render does not provide authentication. Keep the public demo restricted to
+Session authentication is enabled in the application; keep the public demo restricted to
 non-sensitive spreadsheets until authentication is added.
