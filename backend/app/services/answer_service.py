@@ -1063,6 +1063,7 @@ def answer_question(
     graph_context: dict[str, Any] | None = None,
     conversation_history: list[dict[str, str]] | None = None,
     database_path: str | Path = DEFAULT_DATABASE,
+    owner_id: str | None = None,
 ) -> dict[str, Any]:
     """Answer from selected spreadsheet evidence and optional chat graph context."""
     if not isinstance(query, str) or not query.strip():
@@ -1176,6 +1177,7 @@ def answer_question(
                 dataset_id=dataset_id,
                 top_k=top_k,
                 database_path=database_path,
+                owner_id=owner_id,
             )
         else:
             chunks = retrieve_chunks_for_datasets(
@@ -1184,6 +1186,7 @@ def answer_question(
                 top_k=top_k,
                 graph_context=selected_graph_context,
                 database_path=database_path,
+                owner_id=owner_id,
             )
     except (RetrievalError, DatasetStorageError):
         raise

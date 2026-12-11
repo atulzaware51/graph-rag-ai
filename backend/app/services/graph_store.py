@@ -568,15 +568,18 @@ def delete_dataset_graph(
         try:
             neo4j_store.delete_dataset_graph(dataset_id)
         except neo4j_store.Neo4jStoreError as exc:
-            raise GraphPersistenceError(
-                "Could not remove the dataset's Neo4j knowledge graph."
-            ) from exc
-        _update_dataset_graph_status(
-            [dataset_id],
-            status="pending",
-            database_url=database_url,
-        )
-        return
+            logger.warning(
+                "Neo4j knowledge graph unavailable during dataset deletion; "
+                "falling back to the local graph store: %s",
+                exc,
+            )
+        else:
+            _update_dataset_graph_status(
+                [dataset_id],
+                status="pending",
+                database_url=database_url,
+            )
+            return
     try:
         initialize_database(database_url)
         engine = get_database_engine(database_url)

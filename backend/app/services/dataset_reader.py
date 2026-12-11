@@ -25,6 +25,7 @@ class DatasetReaderError(Exception):
 # Public function to retrieve summary metadata for all stored datasets
 def list_datasets(
     database_path: str | Path = DEFAULT_DATABASE_PATH,
+    owner_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return metadata for every stored dataset."""
     # Convert input path to a Path object
@@ -51,6 +52,16 @@ def list_datasets(
             if datasets_table is None:
                 return []
 
+            owner_columns = {
+                row[1]
+                for row in connection.execute('PRAGMA table_info("datasets")')
+            }
+            owner_filter = ""
+            parameters: tuple[Any, ...] = ()
+            if owner_id is not None and "owner_id" in owner_columns:
+                owner_filter = " WHERE owner_id = ?"
+                parameters = (owner_id,)
+
             # Query all datasets from the database sorted by creation timestamp (newest first)
             try:
                 rows = connection.execute(
@@ -61,8 +72,10 @@ def list_datasets(
                            chunk_status, graph_build_status, graph_updated_at,
                            graph_error, sheet_name, embedding_status
                     FROM datasets
+                    """ + owner_filter + """
                     ORDER BY created_at DESC
-                    """
+                    """,
+                    parameters,
                 ).fetchall()
             except sqlite3.OperationalError:
                 rows = connection.execute(
@@ -70,8 +83,10 @@ def list_datasets(
                     SELECT dataset_id, original_filename, table_name,
                            row_count, column_count, created_at
                     FROM datasets
+                    """ + owner_filter + """
                     ORDER BY created_at DESC
-                    """
+                    """,
+                    parameters,
                 ).fetchall()
 
             datasets = []
@@ -99,6 +114,7 @@ def list_datasets(
 def get_dataset_details(
     dataset_id: str,
     database_path: str | Path = DEFAULT_DATABASE_PATH,
+    owner_id: str | None = None,
 ) -> dict[str, Any]:
     """Return one dataset and its column metadata."""
     # Convert input path to a Path object
@@ -119,6 +135,15 @@ def get_dataset_details(
 
             # Query primary metadata for the specified dataset ID
             try:
+                owner_clause = ""
+                parameters: tuple[Any, ...] = (dataset_id,)
+                owner_columns = {
+                    row[1]
+                    for row in connection.execute('PRAGMA table_info("datasets")')
+                }
+                if owner_id is not None and "owner_id" in owner_columns:
+                    owner_clause = " AND owner_id = ?"
+                    parameters = (dataset_id, owner_id)
                 dataset = connection.execute(
                     """
                     SELECT dataset_id, original_filename, table_name,
@@ -128,8 +153,8 @@ def get_dataset_details(
                            graph_error, sheet_name, embedding_status
                     FROM datasets
                     WHERE dataset_id = ?
-                    """,
-                    (dataset_id,),
+                    """ + owner_clause,
+                    parameters,
                 ).fetchone()
             except sqlite3.OperationalError:
                 dataset = connection.execute(
@@ -138,8 +163,14 @@ def get_dataset_details(
                            row_count, column_count, created_at
                     FROM datasets
                     WHERE dataset_id = ?
-                    """,
-                    (dataset_id,),
+                    """ + (
+                        " AND owner_id = ?" if owner_id is not None else ""
+                    ),
+                    (
+                        (dataset_id, owner_id)
+                        if owner_id is not None
+                        else (dataset_id,)
+                    ),
                 ).fetchone()
 
             # Check if matching dataset record was found

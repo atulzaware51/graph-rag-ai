@@ -6,7 +6,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 # Import FastAPI routing, file upload, status codes, and HTTP exception handling utilities
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from typing import Annotated
 import logging
 
 # Import dataset storage error class and store function from database storage service
@@ -27,9 +28,16 @@ from backend.app.services.graph_service import (
     build_graph_from_database,
 )
 from backend.app.services.sql_service import DEFAULT_DATABASE
+from backend.app.api.auth import require_auth
+from backend.app.api.auth import ownership_id
+from backend.app.services.auth_store import AuthUser
 
 # Instantiate a FastAPI router with URL prefix '/documents' and OpenAPI documentation tag
-router = APIRouter(prefix="/documents", tags=["Documents"])
+router = APIRouter(
+    prefix="/documents",
+    tags=["Documents"],
+    dependencies=[Depends(require_auth)],
+)
 logger = logging.getLogger(__name__)
 
 # Define maximum allowed upload payload size in bytes (10 Megabytes)
@@ -40,7 +48,10 @@ ALLOWED_EXTENSIONS = {".csv", ".xls", ".xlsx"}
 
 # Define POST endpoint at '/documents/upload' returning 200 OK status on success
 @router.post("/upload", status_code=status.HTTP_200_OK)
-async def upload_spreadsheet(file: UploadFile = File(...)):
+async def upload_spreadsheet(
+    file: UploadFile = File(...),
+    user: Annotated[AuthUser, Depends(require_auth)] = None,
+):
     """Upload, inspect, chunk, and persist a spreadsheet."""
     # Extract clean filename string from upload payload (fallback to empty string if missing)
     filename = Path(file.filename or "").name
@@ -111,12 +122,16 @@ async def upload_spreadsheet(file: UploadFile = File(...)):
         created_dataset_ids = []
         try:
             for inspected in inspected_sheets:
-                stored = store_spreadsheet(
-                    file_path=temporary_path,
-                    original_filename=filename,
-                    chunks=inspected["chunks"],
-                    sheet_name=inspected["sheet_name"],
-                )
+                owner_id = ownership_id(user)
+                store_kwargs = {
+                    "file_path": temporary_path,
+                    "original_filename": filename,
+                    "chunks": inspected["chunks"],
+                    "sheet_name": inspected["sheet_name"],
+                }
+                if owner_id is not None:
+                    store_kwargs["owner_id"] = owner_id
+                stored = store_spreadsheet(**store_kwargs)
                 if not stored.get("duplicate"):
                     created_dataset_ids.append(stored["dataset_id"])
                 stored_sheets.append(stored)

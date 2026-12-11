@@ -47,6 +47,10 @@ import {
   getDatasetSchema,
   getDatasets,
   getKnowledgeGraph,
+  getCurrentUser,
+  loginUser,
+  logoutUser,
+  registerUser,
   updateConversationDatasets,
   uploadDataset,
 } from './services/api'
@@ -136,10 +140,14 @@ function getLegacyChats() {
   }
 }
 
-function conversationToChat(conversation) {
+function conversationToChat(conversation, availableDatasetIds = null) {
   const events = Array.isArray(conversation.events) ? conversation.events : []
-  const selectedDatasetIds = conversation.selected_dataset_ids
+  let selectedDatasetIds = conversation.selected_dataset_ids
     || (conversation.dataset_id ? [conversation.dataset_id] : [])
+  if (availableDatasetIds) {
+    selectedDatasetIds = selectedDatasetIds.filter((id) =>
+      availableDatasetIds.has(id))
+  }
   const messages = events.flatMap((event) => {
     const metadata = event.metadata || {}
     if (event.event_type === 'message') {
@@ -234,6 +242,16 @@ function Table({ columns, rows, emptyMessage = 'No rows to display.' }) {
 }
 
 function App() {
+  const [authUser, setAuthUser] = useState(null)
+  const [authLoading, setAuthLoading] = useState(true)
+  const [authMode, setAuthMode] = useState('login')
+  const [authError, setAuthError] = useState('')
+  const [authSubmitting, setAuthSubmitting] = useState(false)
+  const [authForm, setAuthForm] = useState({
+    email: '',
+    password: '',
+    displayName: '',
+  })
   const [activePage, setActivePage] = useState('overview')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -355,7 +373,8 @@ function App() {
       const loaded = await Promise.all(
         summaries.map((item) => getConversation(item.conversation_id)),
       )
-      const nextChats = loaded.map(conversationToChat)
+      const nextChats = loaded.map((conversation) =>
+        conversationToChat(conversation, availableIds))
       setChats(nextChats)
       setActiveChatId((current) => (
         nextChats.some((chat) => chat.id === current)
@@ -368,6 +387,22 @@ function App() {
       setChatsLoading(false)
       setChatsLoaded(true)
     }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    async function loadCurrentUser() {
+      try {
+        const result = await getCurrentUser()
+        if (active) setAuthUser(result.user)
+      } catch {
+        if (active) setAuthUser(null)
+      } finally {
+        if (active) setAuthLoading(false)
+      }
+    }
+    loadCurrentUser()
+    return () => { active = false }
   }, [])
 
   useEffect(() => {
@@ -481,9 +516,11 @@ function App() {
       return
     }
     const currentIds = activeChat.selectedDatasetIds || []
+    const availableIds = new Set(datasets.map((dataset) => dataset.dataset_id))
+    const validCurrentIds = currentIds.filter((id) => availableIds.has(id))
     const nextIds = selected
-      ? [...currentIds, datasetId]
-      : currentIds.filter((id) => id !== datasetId)
+      ? [...new Set([...validCurrentIds, datasetId])]
+      : validCurrentIds.filter((id) => id !== datasetId)
     if (nextIds.length > 5) {
       setChatInputError('A conversation can use up to five datasets.')
       return
@@ -735,7 +772,135 @@ function App() {
 
   const inputClass = 'w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-100 disabled:bg-slate-50'
   const activePageCopy = pageCopy[activePage] || pageCopy.overview
+  async function submitAuth(event) {
+    event.preventDefault()
+    setAuthSubmitting(true)
+    setAuthError('')
+    try {
+      const result = authMode === 'register'
+        ? await registerUser(
+            authForm.email,
+            authForm.password,
+            authForm.displayName,
+          )
+        : await loginUser(authForm.email, authForm.password)
+      setAuthUser(result.user)
+      setAuthForm({ email: '', password: '', displayName: '' })
+    } catch (error) {
+      setAuthError(error.message || 'Authentication failed.')
+    } finally {
+      setAuthSubmitting(false)
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await logoutUser()
+    } finally {
+      setAuthUser(null)
+      setChats([])
+      setActiveChatId('')
+    }
+  }
+
   const selectedConversationIds = new Set(activeChat?.selectedDatasetIds || [])
+
+  if (authLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950">
+        <LoadingState label="Checking session…" />
+      </div>
+    )
+  }
+
+  if (!authUser) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-950 px-4">
+        <Card className="w-full max-w-md p-7">
+          <div className="mb-6">
+            <Badge tone="violet">GraphSheet AI</Badge>
+            <h1 className="mt-3 text-2xl font-semibold text-slate-900">
+              {authMode === 'register' ? 'Create account' : 'Sign in'}
+            </h1>
+            <p className="mt-2 text-sm text-slate-500">
+              Access your private datasets, chats, SQL history, and graphs.
+            </p>
+          </div>
+          <form className="space-y-4" onSubmit={submitAuth}>
+            {authMode === 'register' && (
+              <label className="block text-sm font-medium text-slate-700">
+                Display name
+                <input
+                  className={`${inputClass} mt-1`}
+                  value={authForm.displayName}
+                  onChange={(event) => setAuthForm((current) => ({
+                    ...current,
+                    displayName: event.target.value,
+                  }))}
+                  autoComplete="name"
+                  required
+                />
+              </label>
+            )}
+            <label className="block text-sm font-medium text-slate-700">
+              Email
+              <input
+                type="email"
+                className={`${inputClass} mt-1`}
+                value={authForm.email}
+                onChange={(event) => setAuthForm((current) => ({
+                  ...current,
+                  email: event.target.value,
+                }))}
+                autoComplete="email"
+                required
+              />
+            </label>
+            <label className="block text-sm font-medium text-slate-700">
+              Password
+              <input
+                type="password"
+                className={`${inputClass} mt-1`}
+                value={authForm.password}
+                onChange={(event) => setAuthForm((current) => ({
+                  ...current,
+                  password: event.target.value,
+                }))}
+                autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                minLength={authMode === 'register' ? 10 : 1}
+                required
+              />
+            </label>
+            {authError && <Alert title="Authentication failed">{authError}</Alert>}
+            <Button
+              type="submit"
+              variant="primary"
+              className="w-full"
+              disabled={authSubmitting}
+            >
+              {authSubmitting
+                ? 'Please wait…'
+                : authMode === 'register'
+                  ? 'Create account'
+                  : 'Sign in'}
+            </Button>
+          </form>
+          <button
+            type="button"
+            className="mt-5 w-full text-center text-sm text-violet-700"
+            onClick={() => {
+              setAuthMode((current) => current === 'login' ? 'register' : 'login')
+              setAuthError('')
+            }}
+          >
+            {authMode === 'register'
+              ? 'Already have an account? Sign in'
+              : 'New here? Create an account'}
+          </button>
+        </Card>
+      </main>
+    )
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 md:flex">
@@ -952,6 +1117,17 @@ function App() {
               </section>
 
               <div className="grid gap-5 lg:grid-cols-[1.25fr_0.75fr]">
+                <Card>
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900">Signed-in account</h2>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {authUser.display_name} · {authUser.email}
+                      </p>
+                    </div>
+                    <Button size="sm" onClick={handleLogout}>Sign out</Button>
+                  </div>
+                </Card>
                 <Card>
                   <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
                     <div>

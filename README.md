@@ -180,7 +180,7 @@ connectivity.
 
 The repository includes a production multi-stage `Dockerfile`. It builds the
 React frontend, installs the FastAPI backend dependencies, runs as a
-non-root user, exposes port `8000`, and publishes `/health` for load-balancer
+production FastAPI process, supports the runtime `PORT`, and publishes `/health` for load-balancer
 or container health checks.
 
 Local container build and run:
@@ -221,3 +221,56 @@ Run the React/Vite checks from the repository root:
 npm --prefix frontend run lint
 npm --prefix frontend run build
 ```
+
+## Render deployment
+
+The repository includes [render.yaml](render.yaml) for a Docker web service.
+The blueprint expects the provider API key to be entered in the Render
+dashboard; it does not read or commit `.env`.
+
+1. Push the repository to GitHub.
+2. In Render, choose **New > Blueprint** and select the repository.
+3. Enter the provider, Neo4j, and CORS environment values when prompted.
+4. Keep Neo4j variables blank to use SQLite graph storage.
+5. Deploy the `graph-rag-ai` web service.
+
+Render injects `PORT`; the Docker start command uses that value. The web service
+mounts a persistent disk at `/app/data` for SQLite, ChromaDB, uploads, and
+conversation history. This disk requires a paid Render disk plan. A free web
+service can deploy without the disk block, but uploaded data and local vector
+indexes will be lost on restarts or redeployments.
+
+Required initial environment values:
+
+```dotenv
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=<your-free-or-paid-provider-key>
+CHROMA_PERSIST_DIRECTORY=/app/data/chroma
+HF_HOME=/app/.cache/huggingface
+EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
+CORS_ALLOW_ORIGINS=<your-render-or-custom-origin>
+```
+
+## Environment variables
+
+| Variable | Purpose | Required | Secret |
+|---|---|---|---|
+| `AUTH_ENABLED` | Enables registration, login, and protected APIs | Yes in production | No |
+| `AUTH_SESSION_COOKIE` | HTTP-only session cookie name | Optional | No |
+| `GEMINI_API_KEY` | Gemini provider credential | For Gemini | Yes |
+| `GROQ_API_KEY` | Groq provider credential | For Groq fallback | Yes |
+| `MISTRAL_API_KEY` | Mistral provider credential | For Mistral fallback | Yes |
+| `LLM_PROVIDER` | Primary provider name | Optional | No |
+| `LLM_FALLBACK_PROVIDERS` | Ordered fallback providers | Optional | No |
+| `DATABASE_URL` | PostgreSQL or SQLite database URL | Optional | Database URLs may contain passwords |
+| `CHROMA_PERSIST_DIRECTORY` | Persistent ChromaDB directory | Yes for durable vectors | No |
+| `HF_HOME` | Persistent Hugging Face model cache | Recommended | No |
+| `EMBEDDING_MODEL` | Local sentence-transformer model | Optional | No |
+| `NEO4J_URI` | Optional Neo4j Bolt or HTTPS URI | Optional | No |
+| `NEO4J_USERNAME` | Optional Neo4j user | Optional | Yes |
+| `NEO4J_PASSWORD` | Optional Neo4j password | Optional | Yes |
+| `NEO4J_DATABASE` | Optional Neo4j database | Optional | No |
+| `CORS_ALLOW_ORIGINS` | Exact allowed browser origins | Recommended | No |
+
+Render does not provide authentication. Keep the public demo restricted to
+non-sensitive spreadsheets until authentication is added.

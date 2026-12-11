@@ -19,6 +19,7 @@ from backend.app.api.datasets import router as datasets_router
 from backend.app.api.graph import router as graph_router
 from backend.app.api.relationships import router as relationships_router
 from backend.app.api.conversations import router as conversations_router
+from backend.app.api.auth import router as auth_router
 from backend.app.api.neo4j_errors import neo4j_unavailable_response
 from backend.app.services.neo4j_store import (
     Neo4jStoreError,
@@ -93,6 +94,7 @@ app.include_router(graph_router)
 # attach the dataset router and its associated endpoints to the main fastapi app :
 app.include_router(relationships_router)
 app.include_router(conversations_router)
+app.include_router(auth_router)
 # Define a GET route at the root URL path ("/")
 @app.get("/")
 # Define the root endpoint handler returning basic application status and version info

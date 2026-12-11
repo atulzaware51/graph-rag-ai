@@ -2,26 +2,48 @@
 # This module-level docstring explains the purpose of the file: defining API routes for relationship inference.
 
 # Import APIRouter to group endpoints, HTTPException to return HTTP errors, and status for standard HTTP status codes
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
 # Import the relationship inference function and its specific custom error class from the backend services
 from backend.app.services.relationship_inference import (
     RelationshipInferenceError,
     infer_relationships,
 )
+from backend.app.api.auth import ownership_id, require_auth
+from backend.app.services.auth_store import AuthUser
+from backend.app.services.dataset_reader import list_datasets
+from typing import Annotated
 
 # Initialize a new FastAPI router object. All routes defined with this router will automatically 
 # have the URL prefix "/relationships" and be grouped under the "Relationships" tag in the API documentation
-router = APIRouter(prefix="/relationships", tags=["Relationships"])
+router = APIRouter(
+    prefix="/relationships",
+    tags=["Relationships"],
+    dependencies=[Depends(require_auth)],
+)
 
 
 # Define a GET HTTP endpoint for the root of this router's prefix (i.e., GET /relationships/)
 @router.get("/")
-def get_relationships():
+def get_relationships(
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Return candidate relationships across stored datasets."""
     try:
         # Call the backend service function to analyze and infer relationships between all datasets
         result = infer_relationships()
+        owner_id = ownership_id(user)
+        if owner_id is not None:
+            owned_ids = {
+                item["dataset_id"]
+                for item in list_datasets(owner_id=owner_id)
+            }
+            result["relationships"] = [
+                relationship
+                for relationship in result.get("relationships", [])
+                if relationship.get("source_dataset_id") in owned_ids
+                and relationship.get("target_dataset_id") in owned_ids
+            ]
 
         # Return a dictionary combining a manual "status" key with all the key-value pairs 
         # returned by the `infer_relationships()` function (using the ** unpacking operator)

@@ -159,6 +159,7 @@ def _create_metadata_tables(connection: sqlite3.Connection) -> None:
         """
         CREATE TABLE IF NOT EXISTS datasets (
             dataset_id TEXT PRIMARY KEY,
+            owner_id TEXT,
             original_filename TEXT NOT NULL,
             table_name TEXT NOT NULL UNIQUE,
             row_count INTEGER NOT NULL,
@@ -180,6 +181,11 @@ def _create_metadata_tables(connection: sqlite3.Connection) -> None:
         row[1]
         for row in connection.execute('PRAGMA table_info("datasets")')
     }
+    if "owner_id" not in existing:
+        connection.execute("ALTER TABLE datasets ADD COLUMN owner_id TEXT")
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_datasets_owner ON datasets(owner_id)"
+    )
     for column_name, default_value in DATASET_STATUS_COLUMNS.items():
         if column_name in existing:
             continue
@@ -250,6 +256,7 @@ def store_spreadsheet(
     database_path: str | Path = "data/graphsheet.db",
     chunks: list[dict[str, Any]] | None = None,
     sheet_name: str | None = None,
+    owner_id: str | None = None,
 ) -> dict[str, Any]:
     """Store spreadsheet rows, schema metadata, and optional text chunks."""
 
@@ -511,16 +518,17 @@ def store_spreadsheet(
         connection.execute(
             """
             INSERT INTO datasets (
-                dataset_id, original_filename, table_name,
+                dataset_id, owner_id, original_filename, table_name,
                 row_count, column_count, created_at,
                 upload_status, parsing_status, storage_status,
                 chunk_status, graph_build_status, graph_updated_at,
                 graph_error, sheet_name, content_fingerprint,
                 embedding_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 dataset_id,
+                owner_id,
                 Path(original_filename).name,
                 table_name,
                 len(dataframe),
@@ -829,6 +837,7 @@ def update_dataset_graph_status(
 def delete_spreadsheet(
     dataset_id: str,
     database_path: str | Path = "data/graphsheet.db",
+    owner_id: str | None = None,
 ) -> bool:
     """Delete a dataset after its persisted graph records are cleared."""
 
@@ -846,10 +855,20 @@ def delete_spreadsheet(
     try:
         with sqlite3.connect(database) as connection:
             connection.row_factory = sqlite3.Row
-            dataset = connection.execute(
-                "SELECT table_name FROM datasets WHERE dataset_id = ?",
-                (dataset_id,),
-            ).fetchone()
+            owner_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info('datasets')")
+            }
+            if owner_id is not None and "owner_id" in owner_columns:
+                dataset = connection.execute(
+                    "SELECT table_name FROM datasets WHERE dataset_id = ? AND owner_id = ?",
+                    (dataset_id, owner_id),
+                ).fetchone()
+            else:
+                dataset = connection.execute(
+                    "SELECT table_name FROM datasets WHERE dataset_id = ?",
+                    (dataset_id,),
+                ).fetchone()
             if dataset is None:
                 return False
             if dataset["table_name"] != f"dataset_{dataset_id}":
@@ -885,14 +904,28 @@ def delete_spreadsheet(
             connection.execute("BEGIN IMMEDIATE")
             connection.row_factory = sqlite3.Row
 
-            dataset = connection.execute(
-                """
-                SELECT table_name
-                FROM datasets
-                WHERE dataset_id = ?
-                """,
-                (dataset_id,),
-            ).fetchone()
+            owner_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info('datasets')")
+            }
+            if owner_id is not None and "owner_id" in owner_columns:
+                dataset = connection.execute(
+                    """
+                    SELECT table_name
+                    FROM datasets
+                    WHERE dataset_id = ? AND owner_id = ?
+                    """,
+                    (dataset_id, owner_id),
+                ).fetchone()
+            else:
+                dataset = connection.execute(
+                    """
+                    SELECT table_name
+                    FROM datasets
+                    WHERE dataset_id = ?
+                    """,
+                    (dataset_id,),
+                ).fetchone()
 
             if dataset is None:
                 return False

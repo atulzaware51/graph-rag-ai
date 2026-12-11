@@ -266,6 +266,7 @@ def search_similar_chunks(
     dataset_ids: list[str],
     top_k: int = 5,
     database_path: str | Path = "data/graphsheet.db",
+    owner_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return selected-dataset chunks ranked by Chroma cosine similarity."""
     if not isinstance(query, str) or not query.strip():
@@ -321,6 +322,7 @@ def search_similar_chunks(
                 "$and": [
                     {"dataset_id": {"$in": selected_ids}},
                     {"model_name": embedding_model_name()},
+                    *([{"owner_id": owner_id}] if owner_id is not None else []),
                 ]
             },
             include=["documents", "metadatas", "distances"],
@@ -368,10 +370,12 @@ def _ensure_chroma_dataset_index(
         """
         SELECT vectors.chunk_id, vectors.model_name, vectors.dimensions,
                vectors.vector, chunks.chunk_index, chunks.text,
-               chunks.metadata_json
+               chunks.metadata_json, datasets.owner_id
         FROM chunk_vectors AS vectors
         JOIN document_chunks AS chunks
           ON chunks.chunk_id = vectors.chunk_id
+        JOIN datasets AS datasets
+          ON datasets.dataset_id = vectors.dataset_id
         WHERE vectors.dataset_id = ?
         ORDER BY chunks.chunk_index
         """,
@@ -462,6 +466,7 @@ def _ensure_chroma_dataset_index(
                 "chunk_index": int(row["chunk_index"]),
                 "metadata_json": row["metadata_json"],
                 "model_name": model_name,
+                "owner_id": row["owner_id"] or "",
             }
         )
 

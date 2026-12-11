@@ -63,6 +63,7 @@ def retrieve_chunks(
     dataset_id: str,
     top_k: int = 5,
     database_path: str | Path = "data/graphsheet.db",
+    owner_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Retrieve and rank chunks using keyword overlap.
 
@@ -137,11 +138,16 @@ def retrieve_chunks(
     vector_results = []
     if Path(database_path).is_file():
         try:
+            vector_kwargs = {
+                "top_k": max(top_k, 5),
+                "database_path": database_path,
+            }
+            if owner_id is not None:
+                vector_kwargs["owner_id"] = owner_id
             vector_results = search_similar_chunks(
                 query,
                 [dataset_id],
-                top_k=max(top_k, 5),
-                database_path=database_path,
+                **vector_kwargs,
             )
         except VectorStoreError as exc:
             raise RetrievalError(
@@ -205,6 +211,7 @@ def retrieve_chunks_for_datasets(
     top_k: int = 5,
     database_path: str | Path = "data/graphsheet.db",
     graph_context: dict[str, Any] | None = None,
+    owner_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Retrieve selected-sheet evidence, guided by relevant graph columns."""
     if not isinstance(query, str) or not query.strip():
@@ -276,11 +283,16 @@ def retrieve_chunks_for_datasets(
     vector_results = []
     if Path(database_path).is_file():
         try:
+            vector_kwargs = {
+                "top_k": max(top_k * 3, 10),
+                "database_path": database_path,
+            }
+            if owner_id is not None:
+                vector_kwargs["owner_id"] = owner_id
             vector_results = search_similar_chunks(
                 query,
                 unique_ids,
-                top_k=max(top_k * 3, 10),
-                database_path=database_path,
+                **vector_kwargs,
             )
         except VectorStoreError as exc:
             raise RetrievalError(

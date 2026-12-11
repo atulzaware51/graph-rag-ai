@@ -1,12 +1,17 @@
 // Centralize HTTP handling and endpoint helpers used by the React workspace.
-const API_BASE_URL = ''
+const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.DEV ? 'http://localhost:8001' : '')
 
 async function request(endpoint, options = {}) {
   // Normalize network, response-format, and API errors for the UI.
   let response
 
   try {
-    response = await fetch(`${API_BASE_URL}${endpoint}`, options)
+    response = await fetch(`${API_BASE_URL}${endpoint}`, {
+      ...options,
+      credentials: 'include',
+    })
   } catch (error) {
     if (error?.name === 'AbortError') throw error
     throw new Error(
@@ -72,6 +77,34 @@ async function request(endpoint, options = {}) {
 // Check whether the FastAPI backend is running.
 export function checkHealth() {
   return request('/health')
+}
+
+export function getCurrentUser() {
+  return request('/auth/me')
+}
+
+export function registerUser(email, password, displayName) {
+  return request('/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email,
+      password,
+      display_name: displayName,
+    }),
+  })
+}
+
+export function loginUser(email, password) {
+  return request('/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  })
+}
+
+export function logoutUser() {
+  return request('/auth/logout', { method: 'POST' })
 }
 
 // Retrieve the available datasets.

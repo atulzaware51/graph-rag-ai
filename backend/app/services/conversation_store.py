@@ -190,6 +190,7 @@ def _initialize_tables(database_path: str | Path) -> None:
             """
             CREATE TABLE IF NOT EXISTS conversations (
                 conversation_id TEXT PRIMARY KEY,
+                owner_id TEXT,
                 title TEXT NOT NULL,
                 dataset_id TEXT,
                 selected_dataset_ids TEXT NOT NULL DEFAULT '[]',
@@ -253,6 +254,13 @@ def _initialize_tables(database_path: str | Path) -> None:
                 "PRAGMA table_info(conversations)"
             )
         }
+        if "owner_id" not in conversation_columns:
+            connection.execute(
+                "ALTER TABLE conversations ADD COLUMN owner_id TEXT"
+            )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_conversations_owner ON conversations(owner_id)"
+        )
         if "selected_dataset_ids" not in conversation_columns:
             connection.execute(
                 """
@@ -646,6 +654,7 @@ def create_conversation(
     selected_dataset_ids: list[str] | None = None,
     conversation_id: str | None = None,
     database_path: str | Path = DEFAULT_DATABASE,
+    owner_id: str | None = None,
 ) -> dict[str, Any]:
     """Create a conversation and return its metadata."""
     database = Path(database_path)
@@ -678,6 +687,16 @@ def create_conversation(
                     (conversation_id,),
                 ).fetchone()
         if existing is not None:
+            if owner_id is not None:
+                existing_owner = None
+                with _connection(database) as connection:
+                    row = connection.execute(
+                        "SELECT owner_id FROM conversations WHERE conversation_id = ?",
+                        (conversation_id,),
+                    ).fetchone()
+                    existing_owner = row["owner_id"] if row is not None else None
+                if existing_owner != owner_id:
+                    raise ConversationStoreError("Conversation not found.")
             return get_conversation(conversation_id, database)
     else:
         conversation_id = uuid.uuid4().hex
@@ -691,16 +710,18 @@ def create_conversation(
             """
             INSERT INTO conversations (
                 conversation_id,
+                owner_id,
                 title,
                 dataset_id,
                 selected_dataset_ids,
                 status,
                 created_at,
                 updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 conversation_id,
+                owner_id,
                 title_value,
                 primary_dataset_id,
                 json.dumps(selected_ids, separators=(",", ":")),
@@ -737,6 +758,7 @@ def create_conversation(
 
 def list_conversations(
     database_path: str | Path = DEFAULT_DATABASE,
+    owner_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return the list of stored conversations in reverse chron order."""
     database = Path(database_path)
@@ -744,14 +766,26 @@ def list_conversations(
 
     with _connection(database) as connection:
         connection.row_factory = sqlite3.Row
-        rows = connection.execute(
-            """
-            SELECT conversation_id, title, dataset_id, selected_dataset_ids,
-                   status, created_at, updated_at
-            FROM conversations
-            ORDER BY updated_at DESC, created_at DESC
-            """
-        ).fetchall()
+        if owner_id is not None:
+            rows = connection.execute(
+                """
+                SELECT conversation_id, title, dataset_id, selected_dataset_ids,
+                       status, created_at, updated_at
+                FROM conversations
+                WHERE owner_id = ?
+                ORDER BY updated_at DESC, created_at DESC
+                """,
+                (owner_id,),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                """
+                SELECT conversation_id, title, dataset_id, selected_dataset_ids,
+                       status, created_at, updated_at
+                FROM conversations
+                ORDER BY updated_at DESC, created_at DESC
+                """
+            ).fetchall()
 
     return [
         {
@@ -770,6 +804,7 @@ def list_conversations(
 def get_conversation(
     conversation_id: str,
     database_path: str | Path = DEFAULT_DATABASE,
+    owner_id: str | None = None,
 ) -> dict[str, Any]:
     """Return a conversation and all of its stored events."""
     database = Path(database_path)
@@ -777,15 +812,26 @@ def get_conversation(
 
     with _connection(database) as connection:
         connection.row_factory = sqlite3.Row
-        conversation = connection.execute(
-            """
-            SELECT conversation_id, title, dataset_id, selected_dataset_ids,
-                   status, created_at, updated_at
-            FROM conversations
-            WHERE conversation_id = ?
-            """,
-            (conversation_id,),
-        ).fetchone()
+        if owner_id is not None:
+            conversation = connection.execute(
+                """
+                SELECT conversation_id, title, dataset_id, selected_dataset_ids,
+                       status, created_at, updated_at
+                FROM conversations
+                WHERE conversation_id = ? AND owner_id = ?
+                """,
+                (conversation_id, owner_id),
+            ).fetchone()
+        else:
+            conversation = connection.execute(
+                """
+                SELECT conversation_id, title, dataset_id, selected_dataset_ids,
+                       status, created_at, updated_at
+                FROM conversations
+                WHERE conversation_id = ?
+                """,
+                (conversation_id,),
+            ).fetchone()
 
         if conversation is None:
             raise ConversationStoreError("Conversation not found.")
@@ -1046,6 +1092,101 @@ def record_event(
                 relationship="FOLLOWS",
                 created_at=created_at,
             )
+
+        sql_analysis = metadata_payload.get("sql_analysis")
+        if event_type == "message" and isinstance(sql_analysis, dict):
+            for query in sql_analysis.get("queries", []):
+                if not isinstance(query, dict):
+                    continue
+                query_id = str(query.get("query_id") or uuid.uuid4().hex)
+                sql_node_id = f"sql-query:{query_id}"
+                result = query.get("result") if isinstance(query.get("result"), dict) else {}
+                result_rows = (
+                    result.get("rows", [])
+                    if isinstance(result.get("rows", []), list)
+                    else []
+                )
+                _upsert_graph_node(
+                    connection,
+                    node_id=sql_node_id,
+                    conversation_id=conversation_id,
+                    node_type="SQLQuery",
+                    label=str(query.get("title") or query.get("sql") or "SQL query"),
+                    properties={
+                        "question": sql_analysis.get("original_prompt"),
+                        "title": query.get("title"),
+                        "description": query.get("description"),
+                        "sql": query.get("sql"),
+                        "source_dataset_ids": query.get("source_dataset_ids", []),
+                        "referenced_tables": query.get("referenced_tables", []),
+                        "referenced_columns": query.get("referenced_columns", []),
+                        "execution_status": query.get("execution_status"),
+                        "query_id": query_id,
+                        "event_id": event_id,
+                    },
+                    created_at=created_at,
+                )
+                _upsert_graph_edge(
+                    connection,
+                    edge_id=f"chat-query:{conversation_id}:{query_id}",
+                    conversation_id=conversation_id,
+                    source_id=f"chat:{conversation_id}",
+                    target_id=sql_node_id,
+                    relationship="HAS_QUERY",
+                    created_at=created_at,
+                )
+                _upsert_graph_edge(
+                    connection,
+                    edge_id=f"message-query:{event_id}:{query_id}",
+                    conversation_id=conversation_id,
+                    source_id=node_id,
+                    target_id=sql_node_id,
+                    relationship="GENERATED_QUERY",
+                    created_at=created_at,
+                )
+                for source_dataset_id in query.get("source_dataset_ids", []):
+                    if not isinstance(source_dataset_id, str):
+                        continue
+                    dataset_node_id = (
+                        f"dataset:{conversation_id}:{source_dataset_id}"
+                    )
+                    _upsert_graph_edge(
+                        connection,
+                        edge_id=f"query-dataset:{query_id}:{source_dataset_id}",
+                        conversation_id=conversation_id,
+                        source_id=sql_node_id,
+                        target_id=dataset_node_id,
+                        relationship="QUERIES_DATASET",
+                        created_at=created_at,
+                    )
+
+                if query.get("execution_status") in {"success", "failed", "needs_clarification"}:
+                    result_node_id = f"query-result:{query_id}"
+                    _upsert_graph_node(
+                        connection,
+                        node_id=result_node_id,
+                        conversation_id=conversation_id,
+                        node_type="QueryResult",
+                        label=f"{len(result_rows)} result rows",
+                        properties={
+                            "query_id": query_id,
+                            "status": result.get("status", query.get("execution_status")),
+                            "columns": result.get("columns", []),
+                            "rows": result_rows,
+                            "row_count": result.get("row_count", len(result_rows)),
+                            "error": result.get("error") or query.get("error"),
+                        },
+                        created_at=created_at,
+                    )
+                    _upsert_graph_edge(
+                        connection,
+                        edge_id=f"query-result:{query_id}",
+                        conversation_id=conversation_id,
+                        source_id=sql_node_id,
+                        target_id=result_node_id,
+                        relationship="PRODUCED_RESULT",
+                        created_at=created_at,
+                    )
 
         dataset_ids = metadata_payload.get("dataset_ids", [])
         if not isinstance(dataset_ids, list):
@@ -1336,14 +1477,21 @@ def _get_sqlite_conversation_graph(
 def delete_conversation(
     conversation_id: str,
     database_path: str | Path = DEFAULT_DATABASE,
+    owner_id: str | None = None,
 ) -> bool:
     """Delete one conversation and its graph nodes and edges."""
     _ensure_tables(database_path)
     with _connection(database_path) as connection:
-        exists = connection.execute(
-            "SELECT 1 FROM conversations WHERE conversation_id = ?",
-            (conversation_id,),
-        ).fetchone()
+        if owner_id is not None:
+            exists = connection.execute(
+                "SELECT 1 FROM conversations WHERE conversation_id = ? AND owner_id = ?",
+                (conversation_id, owner_id),
+            ).fetchone()
+        else:
+            exists = connection.execute(
+                "SELECT 1 FROM conversations WHERE conversation_id = ?",
+                (conversation_id,),
+            ).fetchone()
     if exists is None:
         return False
 
@@ -1364,10 +1512,16 @@ def delete_conversation(
         ) from exc
 
     with _connection(database_path, immediate=True) as connection:
-        cursor = connection.execute(
-            "DELETE FROM conversations WHERE conversation_id = ?",
-            (conversation_id,),
-        )
+        if owner_id is not None:
+            cursor = connection.execute(
+                "DELETE FROM conversations WHERE conversation_id = ? AND owner_id = ?",
+                (conversation_id, owner_id),
+            )
+        else:
+            cursor = connection.execute(
+                "DELETE FROM conversations WHERE conversation_id = ?",
+                (conversation_id,),
+            )
         deleted = cursor.rowcount > 0
     return deleted
 

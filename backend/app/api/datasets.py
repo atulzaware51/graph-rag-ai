@@ -7,7 +7,8 @@
 from backend.app.services.text_to_sql_service import TextToSQLError
 from backend.app.services.text_to_sql_graph import ask_with_sql_graph
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from typing import Annotated
 from pydantic import BaseModel, Field
 
 from backend.app.services.answer_service import (
@@ -38,9 +39,22 @@ from backend.app.services.graph_service import (
 )
 from backend.app.services.neo4j_store import Neo4jStoreError
 from backend.app.api.neo4j_errors import neo4j_unavailable_response
+from backend.app.api.auth import ownership_id, require_auth
+from backend.app.services.auth_store import AuthUser
 
 
-router = APIRouter(prefix="/datasets", tags=["Datasets"])
+router = APIRouter(
+    prefix="/datasets",
+    tags=["Datasets"],
+    dependencies=[Depends(require_auth)],
+)
+
+
+def _owned_dataset(dataset_id: str, user: AuthUser):
+    owner_id = ownership_id(user)
+    if owner_id is not None:
+        return get_dataset_details(dataset_id, owner_id=owner_id)
+    return {"dataset_id": dataset_id}
 
 
 class AskRequest(BaseModel):
@@ -54,10 +68,17 @@ class AskSQLRequest(BaseModel):
 
     question: str = Field(min_length=1, max_length=2000)
 @router.get("/")
-def get_all_datasets():
+def get_all_datasets(
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """List all datasets saved in SQLite."""
     try:
-        datasets = list_datasets()
+        owner_id = ownership_id(user)
+        datasets = (
+            list_datasets(owner_id=owner_id)
+            if owner_id is not None
+            else list_datasets()
+        )
         return {
             "status": "success",
             "count": len(datasets),
@@ -71,10 +92,18 @@ def get_all_datasets():
 
 
 @router.delete("/{dataset_id}")
-def delete_dataset(dataset_id: str):
+def delete_dataset(
+    dataset_id: str,
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Delete a dataset and all associated graph and conversation data."""
     try:
-        deleted = delete_spreadsheet(dataset_id)
+        owner_id = ownership_id(user)
+        deleted = (
+            delete_spreadsheet(dataset_id, owner_id=owner_id)
+            if owner_id is not None
+            else delete_spreadsheet(dataset_id)
+        )
         if not deleted:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -100,9 +129,13 @@ def delete_dataset(dataset_id: str):
 
 
 @router.get("/{dataset_id}/schema")
-def get_dataset_schema(dataset_id: str):
+def get_dataset_schema(
+    dataset_id: str,
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Return schema statistics for a stored dataset."""
     try:
+        _owned_dataset(dataset_id, user)
         schema = profile_dataset(dataset_id)
         return {
             "status": "success",
@@ -124,13 +157,23 @@ def get_dataset_schema(dataset_id: str):
 def get_dataset_rows(
     dataset_id: str,
     limit: int = Query(default=10, ge=1, le=100),
+    user: Annotated[AuthUser, Depends(require_auth)] = None,
 ):
     """Return a bounded preview of stored dataset rows."""
     try:
         return {
             "status": "success",
             "dataset_id": dataset_id,
-            "rows": get_dataset_preview(dataset_id, limit=limit),
+            "rows": (
+                (
+                    get_dataset_preview(dataset_id, limit=limit)
+                    if ownership_id(user) is None
+                    else (
+                        get_dataset_details(dataset_id, owner_id=ownership_id(user))
+                        and get_dataset_preview(dataset_id, limit=limit)
+                    )
+                )
+            ),
         }
     except DatasetNotFoundError as exc:
         raise HTTPException(
@@ -149,11 +192,12 @@ def search_dataset(
     dataset_id: str,
     query: str = Query(min_length=1, max_length=2000),
     top_k: int = Query(default=5, ge=1, le=20),
+    user: Annotated[AuthUser, Depends(require_auth)] = None,
 ):
     """Search a dataset and return its most relevant text chunks."""
     try:
         # Verify the dataset exists before searching.
-        get_dataset_details(dataset_id)
+        _owned_dataset(dataset_id, user)
 
         results = retrieve_chunks(
             query=query,
@@ -190,22 +234,27 @@ def search_dataset(
 def ask_dataset_question(
     dataset_id: str,
     request: AskRequest,
+    user: Annotated[AuthUser, Depends(require_auth)] = None,
 ):
     """Answer a question using retrieved spreadsheet evidence and Gemini."""
     try:
         # Verify the dataset exists before attempting retrieval or generation.
-        get_dataset_details(dataset_id)
+        _owned_dataset(dataset_id, user)
 
-        result = answer_question(
-            query=request.query,
-            dataset_ids=[dataset_id],
-            top_k=request.top_k,
-            graph_context=build_graph_for_scope(
+        owner_id = ownership_id(user)
+        answer_kwargs = {
+            "query": request.query,
+            "dataset_ids": [dataset_id],
+            "top_k": request.top_k,
+            "graph_context": build_graph_for_scope(
                 f"dataset-query:{dataset_id}",
                 dataset_ids=[dataset_id],
                 include_evidence=True,
             ),
-        )
+        }
+        if owner_id is not None:
+            answer_kwargs["owner_id"] = owner_id
+        result = answer_question(**answer_kwargs)
         return result
 
     except DatasetNotFoundError as exc:
@@ -248,10 +297,12 @@ def ask_dataset_question(
 def ask_dataset_with_sql(
     dataset_id: str,
     request: AskSQLRequest,
+    user: Annotated[AuthUser, Depends(require_auth)] = None,
 ):
     """Generate and execute a read-only SQL query through LangGraph."""
 
     try:
+        _owned_dataset(dataset_id, user)
         result = ask_with_sql_graph(
             question=request.question,
             dataset_id=dataset_id,
@@ -365,10 +416,13 @@ def ask_dataset_with_sql(
 # 
 
 @router.get("/{dataset_id}")
-def get_dataset(dataset_id: str):
+def get_dataset(
+    dataset_id: str,
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Retrieve dataset metadata and column details."""
     try:
-        dataset = get_dataset_details(dataset_id)
+        dataset = _owned_dataset(dataset_id, user)
         return {
             "status": "success",
             "dataset": dataset,

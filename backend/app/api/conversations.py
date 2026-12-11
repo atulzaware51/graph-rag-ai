@@ -7,6 +7,7 @@ import json
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, status
+from typing import Annotated
 from pydantic import BaseModel, Field
 
 from backend.app.services.conversation_store import (
@@ -54,10 +55,31 @@ from backend.app.services.sql_analysis_service import (
     get_sql_analysis_context,
     persisted_analysis,
 )
+from backend.app.api.auth import ownership_id, require_auth
+from fastapi import Depends
+from backend.app.services.auth_store import AuthUser
 
-router = APIRouter(prefix="/conversations", tags=["Conversations"])
+router = APIRouter(
+    prefix="/conversations",
+    tags=["Conversations"],
+    dependencies=[Depends(require_auth)],
+)
 logger = logging.getLogger(__name__)
 _ANALYST_SQL_SURFACE = "analyst_sql"
+
+
+def _owned_conversation(conversation_id: str, user: AuthUser) -> dict[str, Any]:
+    owner_id = ownership_id(user)
+    if owner_id is None:
+        return get_conversation(conversation_id)
+    return get_conversation(conversation_id, owner_id=owner_id)
+
+
+def _owned_dataset(dataset_id: str, user: AuthUser) -> dict[str, Any]:
+    owner_id = ownership_id(user)
+    if owner_id is None:
+        return get_dataset_details(dataset_id)
+    return get_dataset_details(dataset_id, owner_id=owner_id)
 
 
 class CreateConversationRequest(BaseModel):
@@ -108,13 +130,21 @@ class EventRequest(BaseModel):
 
 
 @router.get("/")
-def get_all_conversations():
+def get_all_conversations(
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Return all stored conversations."""
     try:
+        owner_id = ownership_id(user)
+        conversations = (
+            list_conversations(owner_id=owner_id)
+            if owner_id is not None
+            else list_conversations()
+        )
         return {
             "status": "success",
-            "count": len(list_conversations()),
-            "conversations": list_conversations(),
+            "count": len(conversations),
+            "conversations": conversations,
         }
     except ConversationStoreError as exc:
         raise HTTPException(
@@ -124,7 +154,10 @@ def get_all_conversations():
 
 
 @router.post("/")
-def create_conversation_endpoint(request: CreateConversationRequest):
+def create_conversation_endpoint(
+    request: CreateConversationRequest,
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Create a new conversation record."""
     try:
         selected_dataset_ids = request.selected_dataset_ids
@@ -134,12 +167,25 @@ def create_conversation_endpoint(request: CreateConversationRequest):
                 *selected_dataset_ids,
             ]
         selected_dataset_ids = validate_dataset_ids(selected_dataset_ids)
+        owner_id = ownership_id(user)
+        if owner_id is not None:
+            for dataset_id in selected_dataset_ids:
+                get_dataset_details(dataset_id, owner_id=owner_id)
         return {
             "status": "success",
-            "conversation": create_conversation(
-                title=request.title,
-                selected_dataset_ids=selected_dataset_ids,
-                conversation_id=request.conversation_id,
+            "conversation": (
+                create_conversation(
+                    title=request.title,
+                    selected_dataset_ids=selected_dataset_ids,
+                    conversation_id=request.conversation_id,
+                    owner_id=ownership_id(user),
+                )
+                if ownership_id(user) is not None
+                else create_conversation(
+                    title=request.title,
+                    selected_dataset_ids=selected_dataset_ids,
+                    conversation_id=request.conversation_id,
+                )
             ),
         }
     except ValueError as exc:
@@ -158,9 +204,15 @@ def create_conversation_endpoint(request: CreateConversationRequest):
 def update_conversation_datasets(
     conversation_id: str,
     request: SelectedDatasetsRequest,
+    user: Annotated[AuthUser, Depends(require_auth)],
 ):
     """Replace the selected datasets for a conversation."""
     try:
+        owner_id = ownership_id(user)
+        if owner_id is not None:
+            get_conversation(conversation_id, owner_id=owner_id)
+            for dataset_id in request.dataset_ids:
+                get_dataset_details(dataset_id, owner_id=owner_id)
         return {
             "status": "success",
             "conversation": set_conversation_datasets(
@@ -191,10 +243,13 @@ def update_conversation_datasets(
 
 
 @router.get("/{conversation_id}/graph")
-def get_conversation_graph_endpoint(conversation_id: str):
+def get_conversation_graph_endpoint(
+    conversation_id: str,
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Return persisted graph nodes and edges for a conversation."""
     try:
-        conversation = get_conversation(conversation_id)
+        conversation = _owned_conversation(conversation_id, user)
         try:
             dataset_ids = validate_dataset_ids(
                 conversation["selected_dataset_ids"]
@@ -522,10 +577,11 @@ def _selected_graph_context_or_empty(
 def ask_conversation_question(
     conversation_id: str,
     request: ChatQuestionRequest,
+    user: Annotated[AuthUser, Depends(require_auth)],
 ):
     """Answer using only this chat's selected sheets, history, and graph."""
     try:
-        conversation = get_conversation(conversation_id)
+        conversation = _owned_conversation(conversation_id, user)
         dataset_ids = validate_dataset_ids(
             conversation["selected_dataset_ids"]
         )
@@ -533,7 +589,7 @@ def ask_conversation_question(
             raise ValueError("Select at least one dataset for this chat.")
 
         for dataset_id in dataset_ids:
-            get_dataset_details(dataset_id)
+            _owned_dataset(dataset_id, user)
         answer_key = (
             f"ask:{request.request_id}:answer"
             if request.request_id
@@ -599,13 +655,17 @@ def ask_conversation_question(
             dataset_ids,
             include_evidence=True,
         )
-        result = answer_question(
-            query=request.query,
-            dataset_ids=dataset_ids,
-            top_k=request.top_k,
-            graph_context=graph_context,
-            conversation_history=history,
-        )
+        answer_kwargs = {
+            "query": request.query,
+            "dataset_ids": dataset_ids,
+            "top_k": request.top_k,
+            "graph_context": graph_context,
+            "conversation_history": history,
+        }
+        owner_id = ownership_id(user)
+        if owner_id is not None:
+            answer_kwargs["owner_id"] = owner_id
+        result = answer_question(**answer_kwargs)
         assistant_event = record_message(
             conversation_id,
             actor="assistant",
@@ -724,17 +784,18 @@ def ask_conversation_question(
 def run_conversation_sql(
     conversation_id: str,
     request: ChatSQLRequest,
+    user: Annotated[AuthUser, Depends(require_auth)],
 ):
     """Generate and execute safe SQL against only this chat's selected sheets."""
     try:
-        conversation = get_conversation(conversation_id)
+        conversation = _owned_conversation(conversation_id, user)
         dataset_ids = validate_dataset_ids(
             conversation["selected_dataset_ids"]
         )
         if not dataset_ids:
             raise ValueError("Select at least one dataset for this chat.")
         for dataset_id in dataset_ids:
-            get_dataset_details(dataset_id)
+            _owned_dataset(dataset_id, user)
 
         graph_context = _selected_graph_context_or_empty(
             conversation_id,
@@ -909,10 +970,13 @@ def _analyst_sql_approved_relationships(
 
 
 @router.get("/{conversation_id}/sql-relationships")
-def get_conversation_sql_relationships(conversation_id: str):
+def get_conversation_sql_relationships(
+    conversation_id: str,
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Return relationship candidates scoped to this chat's selected sheets."""
     try:
-        conversation = get_conversation(conversation_id)
+        conversation = _owned_conversation(conversation_id, user)
         dataset_ids = validate_dataset_ids(
             conversation["selected_dataset_ids"]
         )
@@ -953,10 +1017,11 @@ def get_conversation_sql_relationships(conversation_id: str):
 def approve_conversation_sql_relationship(
     conversation_id: str,
     relationship_id: str,
+    user: Annotated[AuthUser, Depends(require_auth)],
 ):
     """Record user approval for a heuristic join candidate in this chat."""
     try:
-        conversation = get_conversation(conversation_id)
+        conversation = _owned_conversation(conversation_id, user)
         dataset_ids = validate_dataset_ids(
             conversation["selected_dataset_ids"]
         )
@@ -1020,17 +1085,18 @@ def approve_conversation_sql_relationship(
 def run_conversation_sql_analysis(
     conversation_id: str,
     request: ChatSQLAnalysisRequest,
+    user: Annotated[AuthUser, Depends(require_auth)],
 ):
     """Generate and run multiple independent SQL results in Analyst chat."""
     try:
-        conversation = get_conversation(conversation_id)
+        conversation = _owned_conversation(conversation_id, user)
         dataset_ids = validate_dataset_ids(
             conversation["selected_dataset_ids"]
         )
         if not dataset_ids:
             raise ValueError("Select at least one dataset for this chat.")
         for dataset_id in dataset_ids:
-            get_dataset_details(dataset_id)
+            _owned_dataset(dataset_id, user)
 
         answer_key = (
             f"sql-analysis:{request.request_id}:answer"
@@ -1226,12 +1292,15 @@ def run_conversation_sql_analysis(
 
 
 @router.get("/{conversation_id}")
-def get_conversation_endpoint(conversation_id: str):
+def get_conversation_endpoint(
+    conversation_id: str,
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Return the full conversation state and chronology."""
     try:
         return {
             "status": "success",
-            "conversation": get_conversation(conversation_id),
+            "conversation": _owned_conversation(conversation_id, user),
         }
     except ConversationStoreError as exc:
         raise HTTPException(
@@ -1241,10 +1310,19 @@ def get_conversation_endpoint(conversation_id: str):
 
 
 @router.delete("/{conversation_id}")
-def delete_conversation_endpoint(conversation_id: str):
+def delete_conversation_endpoint(
+    conversation_id: str,
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Delete one conversation and its graph history."""
     try:
-        if not delete_conversation(conversation_id):
+        owner_id = ownership_id(user)
+        deleted = (
+            delete_conversation(conversation_id, owner_id=owner_id)
+            if owner_id is not None
+            else delete_conversation(conversation_id)
+        )
+        if not deleted:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Conversation not found.",
@@ -1264,9 +1342,14 @@ def delete_conversation_endpoint(conversation_id: str):
 
 
 @router.post("/{conversation_id}/events")
-def add_event(conversation_id: str, request: EventRequest):
+def add_event(
+    conversation_id: str,
+    request: EventRequest,
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Persist a generic conversation event."""
     try:
+        _owned_conversation(conversation_id, user)
         return {
             "status": "success",
             "event": record_event(
@@ -1291,7 +1374,11 @@ def add_event(conversation_id: str, request: EventRequest):
 
 
 @router.post("/{conversation_id}/messages")
-def add_message(conversation_id: str, request: dict[str, Any]):
+def add_message(
+    conversation_id: str,
+    request: dict[str, Any],
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Persist a message event."""
     actor = str(request.get("actor", "user"))
     message = request.get("message")
@@ -1302,6 +1389,7 @@ def add_message(conversation_id: str, request: dict[str, Any]):
         )
 
     try:
+        _owned_conversation(conversation_id, user)
         return {
             "status": "success",
             "event": record_message(
@@ -1319,7 +1407,11 @@ def add_message(conversation_id: str, request: dict[str, Any]):
 
 
 @router.post("/{conversation_id}/clarifications")
-def add_clarification(conversation_id: str, request: dict[str, Any]):
+def add_clarification(
+    conversation_id: str,
+    request: dict[str, Any],
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Persist a clarification question and options."""
     message = request.get("message")
     if not isinstance(message, str) or not message.strip():

@@ -388,3 +388,25 @@ def test_delete_dataset_graph_routes_to_neo4j_when_configured(monkeypatch):
     delete_dataset_graph("dataset-1", database_url="sqlite:///:memory:")
 
     assert deleted == ["dataset-1"]
+
+
+def test_delete_dataset_graph_falls_back_when_neo4j_is_unavailable(
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setattr(neo4j_store, "is_configured", lambda: True)
+
+    def unavailable(_dataset_id):
+        raise neo4j_store.Neo4jStoreError(
+            "Neo4j is unavailable.",
+            code="NEO4J_UNAVAILABLE",
+        )
+
+    monkeypatch.setattr(
+        neo4j_store,
+        "delete_dataset_graph",
+        unavailable,
+    )
+    database_url = database_url_for_path(tmp_path / "graph.db")
+
+    delete_dataset_graph("dataset-1", database_url=database_url)

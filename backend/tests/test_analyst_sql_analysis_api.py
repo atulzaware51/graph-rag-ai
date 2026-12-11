@@ -181,6 +181,23 @@ def test_analyst_sql_analysis_returns_multiple_tables_and_restores_history(
         "result"
     ]["rows"] == analysis["queries"][1]["result"]["rows"]
 
+    chat_graph = conversation_store.get_conversation_graph(
+        conversation_id,
+        database_path=database,
+    )
+    assert any(
+        node["type"] == "SQLQuery"
+        for node in chat_graph["nodes"]
+    )
+    assert any(
+        node["type"] == "QueryResult"
+        for node in chat_graph["nodes"]
+    )
+    assert any(
+        edge["type"] == "PRODUCED_RESULT"
+        for edge in chat_graph["edges"]
+    )
+
 
 def test_analyst_code_generation_persists_unexecuted_ddl(
     tmp_path,
