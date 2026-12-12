@@ -11,7 +11,7 @@
       PYTHONUNBUFFERED: "1"
       PORT: "8000"
       CHROMA_PERSIST_DIRECTORY: "/app/data/chroma"
-      HF_HOME: "/app/.cache/huggingface"
+      HF_HOME: "/app/data/huggingface"
       DATABASE_URL: "sqlite:////app/data/graphsheet.db"
     env_file:
       - .env

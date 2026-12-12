@@ -6,12 +6,13 @@ import logging
 import json
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Response, status
 from typing import Annotated
 from pydantic import BaseModel, Field
 
 from backend.app.services.conversation_store import (
     ConversationStoreError,
+    DEFAULT_DATABASE,
     create_conversation,
     delete_conversation,
     get_conversation,
@@ -28,6 +29,7 @@ from backend.app.services.conversation_store import (
     set_conversation_datasets,
     validate_dataset_ids,
 )
+from backend.app.services.graph_cleanup import has_pending_graph_cleanup
 from backend.app.services.answer_service import (
     AnswerServiceError,
     answer_question,
@@ -55,14 +57,27 @@ from backend.app.services.sql_analysis_service import (
     get_sql_analysis_context,
     persisted_analysis,
 )
-from backend.app.api.auth import ownership_id, require_auth
+from backend.app.api.auth import (
+    ownership_id,
+    rate_limit_dependency,
+    require_auth,
+)
 from fastapi import Depends
 from backend.app.services.auth_store import AuthUser
 
 router = APIRouter(
     prefix="/conversations",
     tags=["Conversations"],
-    dependencies=[Depends(require_auth)],
+    dependencies=[
+        Depends(require_auth),
+        Depends(
+            rate_limit_dependency(
+                "api",
+                limit=120,
+                window_seconds=60,
+            )
+        ),
+    ],
 )
 logger = logging.getLogger(__name__)
 _ANALYST_SQL_SURFACE = "analyst_sql"
@@ -80,6 +95,28 @@ def _owned_dataset(dataset_id: str, user: AuthUser) -> dict[str, Any]:
     if owner_id is None:
         return get_dataset_details(dataset_id)
     return get_dataset_details(dataset_id, owner_id=owner_id)
+
+
+def _owned_selected_dataset_ids(
+    conversation: dict[str, Any],
+    user: AuthUser,
+) -> list[str]:
+    """Return only selected datasets visible to this conversation's owner."""
+    dataset_ids = validate_dataset_ids(
+        conversation["selected_dataset_ids"]
+    )
+    if ownership_id(user) is None:
+        return dataset_ids
+
+    try:
+        for dataset_id in dataset_ids:
+            _owned_dataset(dataset_id, user)
+    except DatasetNotFoundError as exc:
+        raise ConversationStoreError(
+            "A selected dataset is not available to this user.",
+            code="DATASET_NOT_OWNED",
+        ) from exc
+    return dataset_ids
 
 
 class CreateConversationRequest(BaseModel):
@@ -242,7 +279,18 @@ def update_conversation_datasets(
         ) from exc
 
 
-@router.get("/{conversation_id}/graph")
+@router.get(
+    "/{conversation_id}/graph",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                "conversation-graph",
+                limit=10,
+                window_seconds=60,
+            )
+        )
+    ],
+)
 def get_conversation_graph_endpoint(
     conversation_id: str,
     user: Annotated[AuthUser, Depends(require_auth)],
@@ -251,9 +299,7 @@ def get_conversation_graph_endpoint(
     try:
         conversation = _owned_conversation(conversation_id, user)
         try:
-            dataset_ids = validate_dataset_ids(
-                conversation["selected_dataset_ids"]
-            )
+            dataset_ids = _owned_selected_dataset_ids(conversation, user)
         except ConversationStoreError as exc:
             if "do not exist" not in str(exc):
                 raise
@@ -299,6 +345,7 @@ def get_conversation_graph_endpoint(
             status_code=(
                 status.HTTP_404_NOT_FOUND
                 if str(exc) == "Conversation not found."
+                or exc.code == "DATASET_NOT_OWNED"
                 else status.HTTP_500_INTERNAL_SERVER_ERROR
             ),
             detail=str(exc),
@@ -573,7 +620,18 @@ def _selected_graph_context_or_empty(
         }
 
 
-@router.post("/{conversation_id}/ask")
+@router.post(
+    "/{conversation_id}/ask",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                "conversation-ask",
+                limit=20,
+                window_seconds=60,
+            )
+        )
+    ],
+)
 def ask_conversation_question(
     conversation_id: str,
     request: ChatQuestionRequest,
@@ -582,14 +640,10 @@ def ask_conversation_question(
     """Answer using only this chat's selected sheets, history, and graph."""
     try:
         conversation = _owned_conversation(conversation_id, user)
-        dataset_ids = validate_dataset_ids(
-            conversation["selected_dataset_ids"]
-        )
+        dataset_ids = _owned_selected_dataset_ids(conversation, user)
         if not dataset_ids:
             raise ValueError("Select at least one dataset for this chat.")
 
-        for dataset_id in dataset_ids:
-            _owned_dataset(dataset_id, user)
         answer_key = (
             f"ask:{request.request_id}:answer"
             if request.request_id
@@ -709,6 +763,8 @@ def ask_conversation_question(
             code = status.HTTP_503_SERVICE_UNAVAILABLE
         elif exc.code == "IDEMPOTENCY_CONFLICT":
             code = status.HTTP_409_CONFLICT
+        elif exc.code == "DATASET_NOT_OWNED":
+            code = status.HTTP_404_NOT_FOUND
         elif "Neo4j" in str(exc):
             code = status.HTTP_503_SERVICE_UNAVAILABLE
         elif str(exc) == "Conversation not found.":
@@ -780,7 +836,18 @@ def ask_conversation_question(
         ) from exc
 
 
-@router.post("/{conversation_id}/sql")
+@router.post(
+    "/{conversation_id}/sql",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                "conversation-sql",
+                limit=10,
+                window_seconds=60,
+            )
+        )
+    ],
+)
 def run_conversation_sql(
     conversation_id: str,
     request: ChatSQLRequest,
@@ -789,13 +856,9 @@ def run_conversation_sql(
     """Generate and execute safe SQL against only this chat's selected sheets."""
     try:
         conversation = _owned_conversation(conversation_id, user)
-        dataset_ids = validate_dataset_ids(
-            conversation["selected_dataset_ids"]
-        )
+        dataset_ids = _owned_selected_dataset_ids(conversation, user)
         if not dataset_ids:
             raise ValueError("Select at least one dataset for this chat.")
-        for dataset_id in dataset_ids:
-            _owned_dataset(dataset_id, user)
 
         graph_context = _selected_graph_context_or_empty(
             conversation_id,
@@ -875,7 +938,9 @@ def run_conversation_sql(
             detail=str(exc),
         ) from exc
     except ConversationStoreError as exc:
-        if "Neo4j" in str(exc):
+        if exc.code == "DATASET_NOT_OWNED":
+            code = status.HTTP_404_NOT_FOUND
+        elif "Neo4j" in str(exc):
             code = status.HTTP_503_SERVICE_UNAVAILABLE
         elif str(exc) == "Conversation not found.":
             code = status.HTTP_404_NOT_FOUND
@@ -969,7 +1034,18 @@ def _analyst_sql_approved_relationships(
     }
 
 
-@router.get("/{conversation_id}/sql-relationships")
+@router.get(
+    "/{conversation_id}/sql-relationships",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                "conversation-sql-relationships",
+                limit=10,
+                window_seconds=60,
+            )
+        )
+    ],
+)
 def get_conversation_sql_relationships(
     conversation_id: str,
     user: Annotated[AuthUser, Depends(require_auth)],
@@ -977,9 +1053,7 @@ def get_conversation_sql_relationships(
     """Return relationship candidates scoped to this chat's selected sheets."""
     try:
         conversation = _owned_conversation(conversation_id, user)
-        dataset_ids = validate_dataset_ids(
-            conversation["selected_dataset_ids"]
-        )
+        dataset_ids = _owned_selected_dataset_ids(conversation, user)
         if len(dataset_ids) < 2:
             return {"relationships": []}
         context = get_sql_analysis_context(
@@ -1000,7 +1074,21 @@ def get_conversation_sql_relationships(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
-    except (ConversationStoreError, SQLAnalysisError) as exc:
+    except ConversationStoreError as exc:
+        if exc.code == "DATASET_NOT_OWNED":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="A selected dataset is not available.",
+            ) from exc
+        logger.exception(
+            "Could not load SQL relationships for conversation %s.",
+            conversation_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not load SQL relationship options.",
+        ) from exc
+    except SQLAnalysisError as exc:
         logger.exception(
             "Could not load SQL relationships for conversation %s.",
             conversation_id,
@@ -1012,7 +1100,16 @@ def get_conversation_sql_relationships(
 
 
 @router.post(
-    "/{conversation_id}/sql-relationships/{relationship_id}/approval"
+    "/{conversation_id}/sql-relationships/{relationship_id}/approval",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                "conversation-sql-approval",
+                limit=20,
+                window_seconds=60,
+            )
+        )
+    ],
 )
 def approve_conversation_sql_relationship(
     conversation_id: str,
@@ -1022,9 +1119,7 @@ def approve_conversation_sql_relationship(
     """Record user approval for a heuristic join candidate in this chat."""
     try:
         conversation = _owned_conversation(conversation_id, user)
-        dataset_ids = validate_dataset_ids(
-            conversation["selected_dataset_ids"]
-        )
+        dataset_ids = _owned_selected_dataset_ids(conversation, user)
         context = get_sql_analysis_context(dataset_ids)
         relationship = next(
             (
@@ -1070,7 +1165,21 @@ def approve_conversation_sql_relationship(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
-    except (ConversationStoreError, SQLAnalysisError) as exc:
+    except ConversationStoreError as exc:
+        if exc.code == "DATASET_NOT_OWNED":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="A selected dataset is not available.",
+            ) from exc
+        logger.exception(
+            "Could not approve SQL relationships for conversation %s.",
+            conversation_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not approve this SQL relationship.",
+        ) from exc
+    except SQLAnalysisError as exc:
         logger.exception(
             "Could not approve SQL relationship for conversation %s.",
             conversation_id,
@@ -1081,7 +1190,18 @@ def approve_conversation_sql_relationship(
         ) from exc
 
 
-@router.post("/{conversation_id}/sql-analysis")
+@router.post(
+    "/{conversation_id}/sql-analysis",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                "conversation-sql-analysis",
+                limit=5,
+                window_seconds=60,
+            )
+        )
+    ],
+)
 def run_conversation_sql_analysis(
     conversation_id: str,
     request: ChatSQLAnalysisRequest,
@@ -1090,13 +1210,9 @@ def run_conversation_sql_analysis(
     """Generate and run multiple independent SQL results in Analyst chat."""
     try:
         conversation = _owned_conversation(conversation_id, user)
-        dataset_ids = validate_dataset_ids(
-            conversation["selected_dataset_ids"]
-        )
+        dataset_ids = _owned_selected_dataset_ids(conversation, user)
         if not dataset_ids:
             raise ValueError("Select at least one dataset for this chat.")
-        for dataset_id in dataset_ids:
-            _owned_dataset(dataset_id, user)
 
         answer_key = (
             f"sql-analysis:{request.request_id}:answer"
@@ -1277,7 +1393,9 @@ def run_conversation_sql_analysis(
             detail={"code": exc.code, "message": str(exc)},
         ) from exc
     except ConversationStoreError as exc:
-        if exc.code == "IDEMPOTENCY_CONFLICT":
+        if exc.code == "DATASET_NOT_OWNED":
+            error_status = status.HTTP_404_NOT_FOUND
+        elif exc.code == "IDEMPOTENCY_CONFLICT":
             error_status = status.HTTP_409_CONFLICT
         elif str(exc) == "Conversation not found.":
             error_status = status.HTTP_404_NOT_FOUND
@@ -1313,20 +1431,43 @@ def get_conversation_endpoint(
 def delete_conversation_endpoint(
     conversation_id: str,
     user: Annotated[AuthUser, Depends(require_auth)],
+    response: Response,
 ):
     """Delete one conversation and its graph history."""
     try:
         owner_id = ownership_id(user)
         deleted = (
-            delete_conversation(conversation_id, owner_id=owner_id)
+            delete_conversation(
+                conversation_id,
+                database_path=DEFAULT_DATABASE,
+                owner_id=owner_id,
+            )
             if owner_id is not None
-            else delete_conversation(conversation_id)
+            else delete_conversation(
+                conversation_id,
+                database_path=DEFAULT_DATABASE,
+            )
         )
         if not deleted:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Conversation not found.",
             )
+        if has_pending_graph_cleanup(
+            DEFAULT_DATABASE,
+            group_id=conversation_id,
+        ):
+            response.status_code = status.HTTP_202_ACCEPTED
+            return {
+                "status": "accepted",
+                "conversation_id": conversation_id,
+                "deleted": True,
+                "cleanup_pending": True,
+                "message": (
+                    "Conversation data was removed; external graph cleanup "
+                    "is queued for retry."
+                ),
+            }
         return {
             "status": "success",
             "conversation_id": conversation_id,
@@ -1421,6 +1562,7 @@ def add_clarification(
         )
 
     try:
+        _owned_conversation(conversation_id, user)
         return {
             "status": "success",
             "event": record_clarification(
@@ -1439,7 +1581,11 @@ def add_clarification(
 
 
 @router.post("/{conversation_id}/choices")
-def add_choice(conversation_id: str, request: dict[str, Any]):
+def add_choice(
+    conversation_id: str,
+    request: dict[str, Any],
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Persist a user choice made in response to a clarification."""
     selected_option = request.get("selected_option")
     if not isinstance(selected_option, str) or not selected_option.strip():
@@ -1449,6 +1595,7 @@ def add_choice(conversation_id: str, request: dict[str, Any]):
         )
 
     try:
+        _owned_conversation(conversation_id, user)
         return {
             "status": "success",
             "event": record_choice(
@@ -1467,7 +1614,11 @@ def add_choice(conversation_id: str, request: dict[str, Any]):
 
 
 @router.post("/{conversation_id}/sql")
-def add_sql(conversation_id: str, request: dict[str, Any]):
+def add_sql(
+    conversation_id: str,
+    request: dict[str, Any],
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Persist generated SQL output."""
     sql = request.get("sql")
     if not isinstance(sql, str) or not sql.strip():
@@ -1477,6 +1628,7 @@ def add_sql(conversation_id: str, request: dict[str, Any]):
         )
 
     try:
+        _owned_conversation(conversation_id, user)
         return {
             "status": "success",
             "event": record_sql(
@@ -1494,7 +1646,11 @@ def add_sql(conversation_id: str, request: dict[str, Any]):
 
 
 @router.post("/{conversation_id}/execution")
-def add_execution(conversation_id: str, request: dict[str, Any]):
+def add_execution(
+    conversation_id: str,
+    request: dict[str, Any],
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Persist SQL execution status and optional result references."""
     status_value = request.get("status")
     if not isinstance(status_value, str) or not status_value.strip():
@@ -1504,6 +1660,7 @@ def add_execution(conversation_id: str, request: dict[str, Any]):
         )
 
     try:
+        _owned_conversation(conversation_id, user)
         return {
             "status": "success",
             "event": record_execution(
@@ -1523,7 +1680,11 @@ def add_execution(conversation_id: str, request: dict[str, Any]):
 
 
 @router.post("/{conversation_id}/result-references")
-def add_result_reference_endpoint(conversation_id: str, request: dict[str, Any]):
+def add_result_reference_endpoint(
+    conversation_id: str,
+    request: dict[str, Any],
+    user: Annotated[AuthUser, Depends(require_auth)],
+):
     """Persist a reference to a result artifact."""
     result_reference = request.get("result_reference")
     if not isinstance(result_reference, str) or not result_reference.strip():
@@ -1533,6 +1694,7 @@ def add_result_reference_endpoint(conversation_id: str, request: dict[str, Any])
         )
 
     try:
+        _owned_conversation(conversation_id, user)
         return {
             "status": "success",
             "event": record_result_reference(

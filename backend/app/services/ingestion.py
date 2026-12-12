@@ -29,6 +29,8 @@ MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_XLSX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
 MAX_SPREADSHEET_ROWS = 100_000
 MAX_SPREADSHEET_COLUMNS = 500
+MAX_SPREADSHEET_CELLS = 250_000
+MAX_CELL_CHARACTERS = 100_000
 MAX_WORKSHEETS = 20
 # Define maximum number of rows to return in the preview dataset
 MAX_PREVIEW_ROWS = 10
@@ -55,6 +57,13 @@ def _validate_file_and_headers(
             with path.open("r", encoding="utf-8-sig", newline="") as source:
                 reader = csv.reader(source, strict=True)
                 headers = next(reader, None)
+                cell_count = len(headers) if headers else 0
+                if headers and any(
+                    len(value) > MAX_CELL_CHARACTERS for value in headers
+                ):
+                    raise IngestionError(
+                        "A spreadsheet cell exceeds the supported text limit."
+                    )
                 for row_number, row in enumerate(reader, start=1):
                     if row_number > MAX_SPREADSHEET_ROWS:
                         raise IngestionError(
@@ -63,6 +72,17 @@ def _validate_file_and_headers(
                     if len(row) > MAX_SPREADSHEET_COLUMNS:
                         raise IngestionError(
                             "The spreadsheet exceeds the supported column limit."
+                        )
+                    cell_count += len(row)
+                    if cell_count > MAX_SPREADSHEET_CELLS:
+                        raise IngestionError(
+                            "The spreadsheet exceeds the supported cell limit."
+                        )
+                    if any(
+                        len(value) > MAX_CELL_CHARACTERS for value in row
+                    ):
+                        raise IngestionError(
+                            "A spreadsheet cell exceeds the supported text limit."
                         )
         except (csv.Error, UnicodeDecodeError, OSError) as exc:
             raise IngestionError(
@@ -87,6 +107,10 @@ def _validate_file_and_headers(
             if worksheet.ncols > MAX_SPREADSHEET_COLUMNS:
                 raise IngestionError(
                     "The spreadsheet exceeds the supported column limit."
+                )
+            if worksheet.nrows * worksheet.ncols > MAX_SPREADSHEET_CELLS:
+                raise IngestionError(
+                    "The spreadsheet exceeds the supported cell limit."
                 )
             headers = worksheet.row_values(0) if worksheet.nrows else None
         except IngestionError:
@@ -153,6 +177,14 @@ def _validate_file_and_headers(
                 ):
                     raise IngestionError(
                         "The spreadsheet exceeds the supported column limit."
+                    )
+                if (
+                    (worksheet.max_row or 0)
+                    * (worksheet.max_column or 0)
+                    > MAX_SPREADSHEET_CELLS
+                ):
+                    raise IngestionError(
+                        "The spreadsheet exceeds the supported cell limit."
                     )
                 headers = next(
                     worksheet.iter_rows(
@@ -439,4 +471,61 @@ def get_spreadsheet_sheet_names(
         raise IngestionError(
             f"Workbooks must contain between 1 and {MAX_WORKSHEETS} worksheets."
         )
+    if extension == ".xls":
+        workbook = None
+        try:
+            workbook = xlrd.open_workbook(str(path), on_demand=True)
+            cell_count = 0
+            for name in names:
+                worksheet = workbook.sheet_by_name(name)
+                cell_count += worksheet.nrows * worksheet.ncols
+                if cell_count > MAX_SPREADSHEET_CELLS:
+                    raise IngestionError(
+                        "The workbook exceeds the supported cell limit."
+                    )
+        except IngestionError:
+            raise
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            struct.error,
+            xlrd.XLRDError,
+        ) as exc:
+            raise IngestionError(
+                "Could not parse the XLS file. Check its format and headers."
+            ) from exc
+        finally:
+            if workbook is not None:
+                workbook.release_resources()
+    elif extension == ".xlsx":
+        workbook = None
+        try:
+            workbook = load_workbook(path, read_only=True, data_only=True)
+            cell_count = 0
+            for worksheet in workbook.worksheets:
+                cell_count += (
+                    (worksheet.max_row or 0)
+                    * (worksheet.max_column or 0)
+                )
+                if cell_count > MAX_SPREADSHEET_CELLS:
+                    raise IngestionError(
+                        "The workbook exceeds the supported cell limit."
+                    )
+        except IngestionError:
+            raise
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            InvalidFileException,
+            XMLParseError,
+            zipfile.BadZipFile,
+        ) as exc:
+            raise IngestionError(
+                "Could not parse the XLSX file. Check its format and headers."
+            ) from exc
+        finally:
+            if workbook is not None:
+                workbook.close()
     return names

@@ -31,6 +31,11 @@ from backend.app.services.graph_store import (
     GraphPersistenceError,
     delete_dataset_graph,
 )
+from backend.app.services.graph_cleanup import (
+    enqueue_graph_cleanup,
+    ensure_graph_cleanup_table,
+    process_graph_cleanup_jobs,
+)
 from backend.app.services.vector_store import (
     VectorStoreError,
     create_vector_table,
@@ -356,6 +361,8 @@ def store_spreadsheet(
     table_name = f"dataset_{dataset_id}"
     # Generate ISO-8601 UTC timestamp string for creation tracking
     created_at = datetime.now(timezone.utc).isoformat()
+    owner_filter = " AND owner_id = ?" if owner_id is not None else ""
+    owner_parameters = (owner_id,) if owner_id is not None else ()
 
     try:
         with sqlite3.connect(database) as connection:
@@ -367,9 +374,10 @@ def store_spreadsheet(
                 WHERE content_fingerprint = ?
                   AND sheet_name IS ?
                   AND storage_status = 'complete'
+                """ + owner_filter + """
                 LIMIT 1
                 """,
-                (content_fingerprint, sheet_name),
+                (content_fingerprint, sheet_name, *owner_parameters),
             ).fetchone()
         vectors = (
             embed_texts([chunk["text"] for chunk in validated_chunks])
@@ -404,10 +412,11 @@ def store_spreadsheet(
             WHERE content_fingerprint = ?
               AND sheet_name IS ?
               AND storage_status = 'complete'
+            """ + owner_filter + """
             ORDER BY created_at ASC
             LIMIT 1
             """,
-            (content_fingerprint, sheet_name),
+            (content_fingerprint, sheet_name, *owner_parameters),
         ).fetchone()
         if existing is None:
             legacy_candidates = connection.execute(
@@ -420,8 +429,14 @@ def store_spreadsheet(
                   AND row_count = ?
                   AND column_count = ?
                   AND sheet_name IS ?
+                """ + owner_filter + """
                 """,
-                (len(dataframe), len(sql_columns), sheet_name),
+                (
+                    len(dataframe),
+                    len(sql_columns),
+                    sheet_name,
+                    *owner_parameters,
+                ),
             ).fetchall()
             for candidate in legacy_candidates:
                 candidate_id = candidate["dataset_id"]
@@ -859,7 +874,9 @@ def delete_spreadsheet(
                 row["name"]
                 for row in connection.execute("PRAGMA table_info('datasets')")
             }
-            if owner_id is not None and "owner_id" in owner_columns:
+            if owner_id is not None and "owner_id" not in owner_columns:
+                return False
+            if owner_id is not None:
                 dataset = connection.execute(
                     "SELECT table_name FROM datasets WHERE dataset_id = ? AND owner_id = ?",
                     (dataset_id, owner_id),
@@ -884,16 +901,23 @@ def delete_spreadsheet(
                 existing_tables,
                 dataset_id,
             )
+        from backend.app.services import neo4j_store
+
+        neo4j_configured = neo4j_store.is_configured()
+        neo4j_cleanup_error: neo4j_store.Neo4jStoreError | None = None
         try:
             delete_dataset_vectors(dataset_id, database)
-            delete_dataset_graph(
-                dataset_id,
-                database_url=graph_database_url_for_source(database),
-            )
         except VectorStoreError as exc:
             raise DatasetStorageError(
                 "Could not remove the dataset's Chroma vector index."
             ) from exc
+        try:
+            delete_dataset_graph(
+                dataset_id,
+                database_url=graph_database_url_for_source(database),
+            )
+        except neo4j_store.Neo4jStoreError as exc:
+            neo4j_cleanup_error = exc
         except GraphPersistenceError as exc:
             raise DatasetStorageError(
                 "Could not remove the dataset's persistent knowledge graph."
@@ -908,7 +932,9 @@ def delete_spreadsheet(
                 row["name"]
                 for row in connection.execute("PRAGMA table_info('datasets')")
             }
-            if owner_id is not None and "owner_id" in owner_columns:
+            if owner_id is not None and "owner_id" not in owner_columns:
+                return False
+            if owner_id is not None:
                 dataset = connection.execute(
                     """
                     SELECT table_name
@@ -953,6 +979,30 @@ def delete_spreadsheet(
                     "Retry the operation."
                 )
 
+            if neo4j_configured:
+                ensure_graph_cleanup_table(connection)
+                if neo4j_cleanup_error is not None:
+                    enqueue_graph_cleanup(
+                        connection,
+                        "delete_dataset_graph",
+                        [dataset_id],
+                        group_id=dataset_id,
+                    )
+                conversation_scopes = [
+                    scope_id
+                    for conversation_id in current_conversation_ids
+                    for scope_id in (
+                        conversation_id,
+                        f"chat-schema:{conversation_id}",
+                    )
+                ]
+                enqueue_graph_cleanup(
+                    connection,
+                    "delete_graphs",
+                    conversation_scopes,
+                    group_id=dataset_id,
+                )
+
             for conversation_id in conversation_ids:
                 if "conversation_events" in current_tables:
                     connection.execute(
@@ -988,6 +1038,11 @@ def delete_spreadsheet(
                 (dataset_id,),
             )
 
+        if neo4j_configured:
+            process_graph_cleanup_jobs(
+                database,
+                group_id=dataset_id,
+            )
         return True
     except (sqlite3.Error, json.JSONDecodeError) as exc:
         raise DatasetStorageError(

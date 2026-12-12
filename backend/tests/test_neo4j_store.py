@@ -497,6 +497,35 @@ def test_sync_is_idempotent_and_preserves_scope(monkeypatch):
     ) == 2
 
 
+def test_sync_removes_stale_nodes_only_from_requested_scope(monkeypatch):
+    configure_neo4j(monkeypatch)
+    calls = []
+    monkeypatch.setattr(
+        neo4j_store.GraphDatabase,
+        "driver",
+        lambda *_args, **_kwargs: FakeDriver(calls),
+    )
+
+    neo4j_store.sync_graph(
+        "chat:owner-a",
+        {
+            "nodes": [],
+            "edges": [],
+        },
+    )
+
+    cleanup_query = next(
+        (query, parameters)
+        for query, parameters in calls
+        if "DETACH DELETE node" in query
+    )
+    assert "MATCH (node:GraphNode {scope_id: $scope_id})" in cleanup_query[0]
+    assert cleanup_query[1] == {
+        "scope_id": "chat:owner-a",
+        "node_ids": [],
+    }
+
+
 def test_get_graph_reads_nodes_and_edges_from_requested_scope(monkeypatch):
     configure_neo4j(monkeypatch)
     calls = []

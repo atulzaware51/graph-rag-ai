@@ -56,9 +56,11 @@ def list_datasets(
                 row[1]
                 for row in connection.execute('PRAGMA table_info("datasets")')
             }
+            if owner_id is not None and "owner_id" not in owner_columns:
+                return []
             owner_filter = ""
             parameters: tuple[Any, ...] = ()
-            if owner_id is not None and "owner_id" in owner_columns:
+            if owner_id is not None:
                 owner_filter = " WHERE owner_id = ?"
                 parameters = (owner_id,)
 
@@ -141,7 +143,11 @@ def get_dataset_details(
                     row[1]
                     for row in connection.execute('PRAGMA table_info("datasets")')
                 }
-                if owner_id is not None and "owner_id" in owner_columns:
+                if owner_id is not None and "owner_id" not in owner_columns:
+                    raise DatasetNotFoundError(
+                        f"Dataset '{dataset_id}' was not found."
+                    )
+                if owner_id is not None:
                     owner_clause = " AND owner_id = ?"
                     parameters = (dataset_id, owner_id)
                 dataset = connection.execute(
@@ -221,13 +227,18 @@ def get_dataset_preview(
     dataset_id: str,
     limit: int = 10,
     database_path: str | Path = DEFAULT_DATABASE_PATH,
+    owner_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return a bounded sample of rows from one registered dataset."""
 
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
         raise ValueError("Preview limit must be between 1 and 100.")
 
-    dataset = get_dataset_details(dataset_id, database_path)
+    dataset = get_dataset_details(
+        dataset_id,
+        database_path,
+        owner_id=owner_id,
+    )
     table_name = dataset["table_name"]
     if (
         not isinstance(table_name, str)

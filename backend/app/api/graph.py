@@ -9,7 +9,11 @@ from backend.app.services.graph_service import (
     GraphServiceError,          # Custom error raised when graph construction fails
     build_graph_from_database,  # Function that fetches data and constructs the graph dictionary
 )
-from backend.app.api.auth import ownership_id, require_auth
+from backend.app.api.auth import (
+    ownership_id,
+    rate_limit_dependency,
+    require_auth,
+)
 from backend.app.services.auth_store import AuthUser
 from backend.app.services.dataset_reader import list_datasets
 from typing import Annotated
@@ -17,12 +21,32 @@ from typing import Annotated
 router = APIRouter(
     prefix="/graph",
     tags=["Knowledge Graph"],
-    dependencies=[Depends(require_auth)],
+    dependencies=[
+        Depends(require_auth),
+        Depends(
+            rate_limit_dependency(
+                "api",
+                limit=120,
+                window_seconds=60,
+            )
+        ),
+    ],
 )
 
 
 # Define an HTTP GET route at the root path of this router (accessible via GET /graph/).
-@router.get("/")
+@router.get(
+    "/",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                "graph-build",
+                limit=10,
+                window_seconds=60,
+            )
+        )
+    ],
+)
 def get_knowledge_graph(
     # Define an optional 'limit' query parameter with default value 500.
     # Validate that 'limit' is greater than or equal to 1 (ge=1) and less than or equal to 5000 (le=5000).

@@ -12,6 +12,7 @@ FROM ghcr.io/astral-sh/uv:latest AS uv
 FROM node:20-alpine AS frontend-builder
 
 WORKDIR /frontend
+ENV VITE_ALLOW_SAME_ORIGIN_API=true
 
 # Install frontend dependencies separately for better caching
 COPY frontend/package*.json ./
@@ -29,6 +30,7 @@ FROM python:3.12-slim
 # Python configuration
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
+ENV HF_HOME=/app/data/huggingface
 
 # UV configuration
 ENV UV_LINK_MODE=copy

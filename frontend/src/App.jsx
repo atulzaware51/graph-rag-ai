@@ -273,6 +273,7 @@ function App() {
   const [chatsLoading, setChatsLoading] = useState(true)
   const [chatsLoaded, setChatsLoaded] = useState(false)
   const [chatError, setChatError] = useState('')
+  const [chatNotice, setChatNotice] = useState('')
   const [question, setQuestion] = useState('')
   const [chatLoading, setChatLoading] = useState(false)
   const [chatInputError, setChatInputError] = useState('')
@@ -289,6 +290,7 @@ function App() {
   const [datasetDetails, setDatasetDetails] = useState(null)
   const [deletingDatasetId, setDeletingDatasetId] = useState('')
   const [datasetActionError, setDatasetActionError] = useState('')
+  const [datasetActionNotice, setDatasetActionNotice] = useState('')
   const [dragActive, setDragActive] = useState(false)
   const fileInputRef = useRef(null)
   const chatMessagesRef = useRef(null)
@@ -500,11 +502,16 @@ function App() {
 
   async function removeChat(chat) {
     if (!chat || !window.confirm(`Delete “${chat.title || 'New chat'}” and its saved history?`)) return
+    setChatError('')
+    setChatNotice('')
     try {
-      await deleteConversation(chat.id)
+      const result = await deleteConversation(chat.id)
       const remaining = chats.filter((item) => item.id !== chat.id)
       setChats(remaining)
       if (activeChatId === chat.id) setActiveChatId(remaining[0]?.id || '')
+      if (result.cleanup_pending) {
+        setChatNotice('Conversation removed; external graph cleanup is queued for retry.')
+      }
     } catch (error) {
       setChatError(error.message || 'Unable to delete this conversation.')
     }
@@ -736,14 +743,18 @@ function App() {
     if (!window.confirm(`Delete “${getDatasetLabel(dataset)}” and its associated graph data? This cannot be undone.`)) return
     setDeletingDatasetId(dataset.dataset_id)
     setDatasetActionError('')
+    setDatasetActionNotice('')
     try {
-      await deleteDataset(dataset.dataset_id)
+      const result = await deleteDataset(dataset.dataset_id)
       setDatasetDetails(null)
       const latestDatasets = await loadDatasets(false)
       await Promise.all([
         loadGraphSummary(),
         loadChats((latestDatasets || []).filter((item) => item.dataset_id !== dataset.dataset_id)),
       ])
+      if (result.cleanup_pending) {
+        setDatasetActionNotice('Dataset removed; external graph cleanup is queued for retry.')
+      }
     } catch (error) {
       setDatasetActionError(error.message || 'Could not delete the dataset.')
     } finally {
@@ -1241,6 +1252,7 @@ function App() {
 
               {datasetsError && <Alert title="Could not load stored datasets">{datasetsError} <Button size="sm" className="ml-3" onClick={() => loadDatasets(true)}>Retry</Button></Alert>}
               {datasetActionError && <Alert title="Dataset action failed">{datasetActionError}</Alert>}
+              {datasetActionNotice && <Alert tone="info" title="Cleanup pending">{datasetActionNotice}</Alert>}
               <Card>
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
                   <div>
@@ -1327,6 +1339,7 @@ function App() {
                 </div>
 
                 {chatError && <Alert className="mx-4 mt-3" title="Conversation history issue">{chatError}</Alert>}
+                {chatNotice && <Alert className="mx-4 mt-3" tone="info" title="Cleanup pending">{chatNotice}</Alert>}
                 <div ref={chatMessagesRef} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6" aria-live="polite">
                   {chatsLoading ? <LoadingState label="Loading saved conversations…" /> : !activeChat ? (
                     <EmptyState
@@ -1442,6 +1455,7 @@ function App() {
                   {!datasetsLoading && filteredDatasets.length === 0 && <p className="px-2 py-3 text-xs text-slate-500">{datasets.length ? 'No matching datasets.' : 'Upload a spreadsheet to begin.'}</p>}
                 </div>
                 {chatError && <p className="border-t border-rose-100 px-4 py-2 text-xs text-rose-700" role="alert">{chatError}</p>}
+                {chatNotice && activePage !== 'analyst' && <p className="border-t border-sky-100 px-4 py-2 text-xs text-sky-800" role="status">{chatNotice}</p>}
               </aside>
             </div>
           )}

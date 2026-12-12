@@ -2,6 +2,7 @@
 
 import pytest
 
+from backend.app.services.dataset_store import DatasetStorageError
 from backend.app.services.retrieval import (
     RetrievalError,
     build_graph_retrieval_context,
@@ -9,6 +10,7 @@ from backend.app.services.retrieval import (
     retrieve_chunks_for_datasets,
     tokenize,
 )
+from backend.app.services.vector_store import VectorStoreError
 
 
 def fake_chunks():
@@ -35,6 +37,24 @@ def fake_chunks():
             "metadata": {"sheet": "Sales"},
         },
     ]
+
+
+def _vector_database(tmp_path):
+    database = tmp_path / "vector-test.db"
+    database.touch()
+    return database
+
+
+def _evidence_node(dataset_id, chunk_id, text, chunk_index=0):
+    return {
+        "id": f"evidence:{dataset_id}:{chunk_id}",
+        "type": "Evidence",
+        "dataset_id": dataset_id,
+        "chunk_id": chunk_id,
+        "chunk_index": chunk_index,
+        "text": text,
+        "metadata": {},
+    }
 
 
 def test_tokenize_lowercases_and_removes_stop_words():
@@ -239,6 +259,309 @@ def test_retrieve_chunks_for_datasets_includes_vector_only_matches(
     assert [result["chunk_id"] for result in results] == ["semantic-only"]
     assert results[0]["matched_terms"] == []
     assert results[0]["vector_similarity"] == 0.9
+
+
+def test_vector_results_are_used_and_limited_to_requested_datasets(
+    tmp_path,
+    monkeypatch,
+):
+    database = _vector_database(tmp_path)
+    vector_search_calls = []
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.get_dataset_chunks",
+        lambda dataset_id, database_path: [],
+    )
+
+    def vector_search(query, dataset_ids, top_k, database_path, owner_id=None):
+        vector_search_calls.append((dataset_ids, owner_id))
+        return [
+            {
+                "chunk_id": "selected",
+                "dataset_id": "sheet-a",
+                "chunk_index": 0,
+                "text": "Solar lamp with rechargeable battery",
+                "metadata": {},
+                "vector_similarity": 0.9,
+            },
+            {
+                "chunk_id": "unselected",
+                "dataset_id": "sheet-b",
+                "chunk_index": 0,
+                "text": "Private information",
+                "metadata": {},
+                "vector_similarity": 1.0,
+            },
+        ]
+
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.search_similar_chunks",
+        vector_search,
+    )
+
+    results = retrieve_chunks_for_datasets(
+        "camping light",
+        ["sheet-a"],
+        database_path=database,
+        owner_id="owner-a",
+    )
+
+    assert [result["chunk_id"] for result in results] == ["selected"]
+    assert results[0]["vector_similarity"] == 0.9
+    assert vector_search_calls == [(["sheet-a"], "owner-a")]
+
+
+def test_keyword_retrieval_continues_when_vector_search_fails(
+    tmp_path,
+    monkeypatch,
+):
+    database = _vector_database(tmp_path)
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.get_dataset_chunks",
+        lambda dataset_id, database_path: fake_chunks(),
+    )
+
+    def fail_vector_search(*args, **kwargs):
+        raise VectorStoreError("simulated vector-store failure")
+
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.search_similar_chunks",
+        fail_vector_search,
+    )
+
+    results = retrieve_chunks(
+        "sales revenue",
+        "dataset-1",
+        database_path=database,
+    )
+
+    assert [result["chunk_id"] for result in results] == ["chunk-1", "chunk-3"]
+    assert all(result["matched_terms"] == ["revenue", "sale"] for result in results)
+
+
+def test_graph_evidence_is_used_when_vector_and_keyword_sources_fail(
+    tmp_path,
+    monkeypatch,
+):
+    database = _vector_database(tmp_path)
+
+    def fail_keyword_search(**kwargs):
+        raise DatasetStorageError("simulated keyword-store failure")
+
+    def fail_vector_search(*args, **kwargs):
+        raise VectorStoreError("simulated vector-store failure")
+
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.get_dataset_chunks",
+        fail_keyword_search,
+    )
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.search_similar_chunks",
+        fail_vector_search,
+    )
+
+    results = retrieve_chunks_for_datasets(
+        "sales revenue",
+        ["sheet-a"],
+        database_path=database,
+        graph_context={
+            "nodes": [
+                _evidence_node("sheet-a", "graph-match", "Sales revenue was 250."),
+                _evidence_node("unselected", "private", "Sales revenue was 999."),
+            ]
+        },
+    )
+
+    assert [result["chunk_id"] for result in results] == ["graph-match"]
+    assert results[0]["dataset_id"] == "sheet-a"
+
+
+def test_fallback_discards_chunks_and_graph_evidence_from_unselected_datasets(
+    tmp_path,
+    monkeypatch,
+):
+    database = _vector_database(tmp_path)
+
+    def keyword_chunks(dataset_id, database_path):
+        return [
+            {
+                "chunk_id": f"{dataset_id}-selected",
+                "dataset_id": dataset_id,
+                "chunk_index": 0,
+                "text": "Sales revenue was 250.",
+                "metadata": {},
+            },
+            {
+                "chunk_id": "unselected-keyword",
+                "dataset_id": "sheet-b",
+                "chunk_index": 1,
+                "text": "Sales revenue was 999.",
+                "metadata": {},
+            },
+        ]
+
+    def fail_vector_search(*args, **kwargs):
+        raise VectorStoreError("simulated vector-store failure")
+
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.get_dataset_chunks",
+        keyword_chunks,
+    )
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.search_similar_chunks",
+        fail_vector_search,
+    )
+
+    results = retrieve_chunks_for_datasets(
+        "sales revenue",
+        ["sheet-a"],
+        database_path=database,
+        graph_context={
+            "nodes": [
+                _evidence_node("sheet-a", "selected-graph", "Sales revenue was 251."),
+                _evidence_node("sheet-b", "unselected-graph", "Sales revenue was 999."),
+            ]
+        },
+    )
+
+    assert results
+    assert {result["dataset_id"] for result in results} == {"sheet-a"}
+    assert "unselected-keyword" not in {result["chunk_id"] for result in results}
+    assert "unselected-graph" not in {result["chunk_id"] for result in results}
+
+
+def test_fallback_respects_selected_sheet_ids(tmp_path, monkeypatch):
+    database = _vector_database(tmp_path)
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.get_dataset_chunks",
+        lambda dataset_id, database_path: [
+            {
+                "chunk_id": dataset_id,
+                "dataset_id": dataset_id,
+                "chunk_index": 0,
+                "text": "Quarterly revenue",
+                "metadata": {},
+            },
+            {
+                "chunk_id": "other-sheet",
+                "dataset_id": "sheet-b",
+                "chunk_index": 1,
+                "text": "Quarterly revenue",
+                "metadata": {},
+            },
+        ],
+    )
+
+    def fail_vector_search(*args, **kwargs):
+        raise VectorStoreError("simulated vector-store failure")
+
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.search_similar_chunks",
+        fail_vector_search,
+    )
+
+    results = retrieve_chunks_for_datasets(
+        "quarterly revenue",
+        ["sheet-a"],
+        database_path=database,
+        graph_context={
+            "nodes": [
+                _evidence_node("sheet-a", "sheet-a-evidence", "Quarterly revenue"),
+                _evidence_node("sheet-b", "sheet-b-evidence", "Quarterly revenue"),
+            ]
+        },
+    )
+
+    assert {result["dataset_id"] for result in results} == {"sheet-a"}
+    assert "sheet-b" not in {result["chunk_id"] for result in results}
+
+
+def test_vector_and_keyword_failures_without_graph_evidence_return_empty(
+    tmp_path,
+    monkeypatch,
+):
+    database = _vector_database(tmp_path)
+
+    def fail_keyword_search(**kwargs):
+        raise DatasetStorageError("simulated keyword-store failure")
+
+    def fail_vector_search(*args, **kwargs):
+        raise VectorStoreError("simulated vector-store failure")
+
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.get_dataset_chunks",
+        fail_keyword_search,
+    )
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.search_similar_chunks",
+        fail_vector_search,
+    )
+
+    assert retrieve_chunks_for_datasets(
+        "sales revenue",
+        ["sheet-a"],
+        database_path=database,
+    ) == []
+
+
+def test_unrelated_vector_search_errors_are_not_suppressed(
+    tmp_path,
+    monkeypatch,
+):
+    database = _vector_database(tmp_path)
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.get_dataset_chunks",
+        lambda dataset_id, database_path: fake_chunks(),
+    )
+
+    def fail_with_programming_error(*args, **kwargs):
+        raise RuntimeError("unexpected programming error")
+
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.search_similar_chunks",
+        fail_with_programming_error,
+    )
+
+    with pytest.raises(RuntimeError, match="unexpected programming error"):
+        retrieve_chunks(
+            "sales revenue",
+            "dataset-1",
+            database_path=database,
+        )
+
+
+def test_unrelated_keyword_errors_are_not_hidden_by_graph_fallback(
+    tmp_path,
+    monkeypatch,
+):
+    database = _vector_database(tmp_path)
+
+    def fail_with_programming_error(**kwargs):
+        raise RuntimeError("unexpected keyword retrieval error")
+
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.get_dataset_chunks",
+        fail_with_programming_error,
+    )
+    monkeypatch.setattr(
+        "backend.app.services.retrieval.search_similar_chunks",
+        lambda *args, **kwargs: [],
+    )
+
+    with pytest.raises(RetrievalError, match="Could not retrieve chunks"):
+        retrieve_chunks_for_datasets(
+            "sales revenue",
+            ["sheet-a"],
+            database_path=database,
+            graph_context={
+                "nodes": [
+                    _evidence_node(
+                        "sheet-a",
+                        "graph-match",
+                        "Sales revenue was 250.",
+                    )
+                ]
+            },
+        )
 
 
 def test_retrieve_chunks_for_datasets_rejects_more_than_five():
@@ -449,12 +772,12 @@ def test_graph_retrieval_finds_related_sheet_evidence_from_natural_language(
 
 
 def test_retrieval_uses_graph_evidence_as_selected_sheet_source(monkeypatch):
-    def unexpected_sql_chunk_lookup(**_kwargs):
-        raise AssertionError("Graph evidence should be the retrieval source.")
+    def unavailable_sql_chunk_lookup(**_kwargs):
+        raise DatasetStorageError("SQL chunk storage is unavailable.")
 
     monkeypatch.setattr(
         "backend.app.services.retrieval.get_dataset_chunks",
-        unexpected_sql_chunk_lookup,
+        unavailable_sql_chunk_lookup,
     )
     results = retrieve_chunks_for_datasets(
         "sales revenue",

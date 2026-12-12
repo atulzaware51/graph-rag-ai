@@ -175,16 +175,31 @@ def test_conversation_graph_endpoint_reports_sqlite_fallback(monkeypatch):
     assert response.json()["graph"]["graph_store"] == "sqlite"
 
 
-def test_dataset_delete_returns_structured_neo4j_error(monkeypatch):
+def test_dataset_delete_returns_structured_neo4j_error(
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setattr(
+        datasets_api,
+        "DEFAULT_DATABASE",
+        tmp_path / "test.db",
+    )
+    monkeypatch.setattr(
+        datasets_api,
+        "has_pending_graph_cleanup",
+        lambda *_args, **_kwargs: False,
+    )
+
+    def fail_delete(_dataset_id, database_path=None, owner_id=None):
+        raise Neo4jStoreError(
+            "Neo4j TLS connection failed.",
+            code="NEO4J_TLS_CONNECTION_FAILED",
+        )
+
     monkeypatch.setattr(
         datasets_api,
         "delete_spreadsheet",
-        lambda _dataset_id: (_ for _ in ()).throw(
-            Neo4jStoreError(
-                "Neo4j TLS connection failed.",
-                code="NEO4J_TLS_CONNECTION_FAILED",
-            )
-        ),
+        fail_delete,
     )
 
     response = client.delete(f"/datasets/{'a' * 32}")

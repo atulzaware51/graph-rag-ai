@@ -19,6 +19,11 @@ from backend.app.core.database import (
     database_url_for_path,
     initialize_database,
 )
+from backend.app.services.graph_cleanup import (
+    enqueue_graph_cleanup,
+    ensure_graph_cleanup_table,
+    process_graph_cleanup_jobs,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DATABASE = PROJECT_ROOT / "data" / "graphsheet.db"
@@ -186,6 +191,7 @@ def _initialize_tables(database_path: str | Path) -> None:
     initialize_database(database_url_for_path(database))
 
     with _connection(database, immediate=True) as connection:
+        ensure_graph_cleanup_table(connection)
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS conversations (
@@ -1481,36 +1487,9 @@ def delete_conversation(
 ) -> bool:
     """Delete one conversation and its graph nodes and edges."""
     _ensure_tables(database_path)
-    with _connection(database_path) as connection:
-        if owner_id is not None:
-            exists = connection.execute(
-                "SELECT 1 FROM conversations WHERE conversation_id = ? AND owner_id = ?",
-                (conversation_id, owner_id),
-            ).fetchone()
-        else:
-            exists = connection.execute(
-                "SELECT 1 FROM conversations WHERE conversation_id = ?",
-                (conversation_id,),
-            ).fetchone()
-    if exists is None:
-        return False
+    from backend.app.services.neo4j_store import is_configured
 
-    from backend.app.services.neo4j_store import (
-        Neo4jStoreError,
-        delete_graphs,
-    )
-
-    try:
-        delete_graphs(
-            [conversation_id, f"chat-schema:{conversation_id}"]
-        )
-    except Neo4jStoreError as exc:
-        raise ConversationStoreError(
-            str(exc),
-            code=exc.code,
-            retry_after_seconds=exc.retry_after_seconds,
-        ) from exc
-
+    neo4j_configured = is_configured()
     with _connection(database_path, immediate=True) as connection:
         if owner_id is not None:
             cursor = connection.execute(
@@ -1523,7 +1502,22 @@ def delete_conversation(
                 (conversation_id,),
             )
         deleted = cursor.rowcount > 0
-    return deleted
+        if deleted and neo4j_configured:
+            enqueue_graph_cleanup(
+                connection,
+                "delete_graphs",
+                [conversation_id, f"chat-schema:{conversation_id}"],
+                group_id=conversation_id,
+            )
+    if not deleted:
+        return False
+
+    if neo4j_configured:
+        process_graph_cleanup_jobs(
+            database_path,
+            group_id=conversation_id,
+        )
+    return True
 
 
 def get_event_by_idempotency_key(

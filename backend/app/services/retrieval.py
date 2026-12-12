@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections import Counter
 from pathlib import Path
@@ -20,6 +21,9 @@ from backend.app.services.vector_store import (
 
 class RetrievalError(ValueError):
     """Raised when a retrieval request is invalid."""
+
+
+logger = logging.getLogger(__name__)
 
 
 # Common words that usually do not help identify relevant spreadsheet chunks.
@@ -91,7 +95,12 @@ def retrieve_chunks(
             database_path=database_path,
         )
     except DatasetStorageError:
-        raise
+        logger.warning(
+            "Keyword chunk retrieval unavailable for dataset %s.",
+            dataset_id,
+            exc_info=True,
+        )
+        chunks = []
     except Exception as exc:
         raise RetrievalError(f"Could not retrieve chunks: {exc}") from exc
 
@@ -99,6 +108,8 @@ def retrieve_chunks(
     ranked_results: list[dict[str, Any]] = []
 
     for original_position, chunk in enumerate(chunks):
+        if chunk.get("dataset_id", dataset_id) != dataset_id:
+            continue
         chunk_text = chunk.get("text", "")
 
         if not isinstance(chunk_text, str) or not chunk_text.strip():
@@ -149,10 +160,17 @@ def retrieve_chunks(
                 [dataset_id],
                 **vector_kwargs,
             )
+            vector_results = [
+                result
+                for result in vector_results
+                if result.get("dataset_id") == dataset_id
+            ]
         except VectorStoreError as exc:
-            raise RetrievalError(
-                f"Could not search the local vector index: {exc}"
-            ) from exc
+            logger.warning(
+                "Local vector search unavailable; using keyword/graph retrieval: %s",
+                exc,
+            )
+            vector_results = []
 
     max_keyword_score = max(
         (result["score"] for result in ranked_results),
@@ -295,15 +313,19 @@ def retrieve_chunks_for_datasets(
                 **vector_kwargs,
             )
         except VectorStoreError as exc:
-            raise RetrievalError(
-                f"Could not search the local vector index: {exc}"
-            ) from exc
+            logger.warning(
+                "Local vector search unavailable; using selected-sheet retrieval: %s",
+                exc,
+            )
+            vector_results = []
     vector_chunks_by_dataset: dict[str, list[dict[str, Any]]] = {}
     for vector_chunk in vector_results:
-        vector_chunks_by_dataset.setdefault(
-            vector_chunk["dataset_id"],
-            [],
-        ).append(vector_chunk)
+        vector_dataset_id = vector_chunk.get("dataset_id")
+        if vector_dataset_id in unique_ids:
+            vector_chunks_by_dataset.setdefault(
+                vector_dataset_id,
+                [],
+            ).append(vector_chunk)
 
     ranked: list[tuple[int, int, dict[str, Any]]] = []
     for position, dataset_id in enumerate(unique_ids):
@@ -315,19 +337,28 @@ def retrieve_chunks_for_datasets(
         except DatasetStorageError:
             chunks = graph_chunks_by_dataset.get(dataset_id)
             if chunks is None:
-                raise
+                logger.warning(
+                    "Keyword and graph evidence unavailable for dataset %s.",
+                    dataset_id,
+                    exc_info=True,
+                )
+                continue
         except Exception as exc:
-            chunks = graph_chunks_by_dataset.get(dataset_id)
-            if chunks is None:
-                raise RetrievalError(
-                    f"Could not retrieve chunks for dataset {dataset_id!r}."
-                ) from exc
+            raise RetrievalError(
+                f"Could not retrieve chunks for dataset {dataset_id!r}."
+            ) from exc
 
         known_chunk_ids = {
             chunk.get("chunk_id")
             for chunk in chunks
             if isinstance(chunk, dict)
+            and chunk.get("dataset_id", dataset_id) == dataset_id
         }
+        chunks = [
+            chunk
+            for chunk in chunks
+            if chunk.get("dataset_id", dataset_id) == dataset_id
+        ]
         for graph_chunk in graph_chunks_by_dataset.get(dataset_id, []):
             if graph_chunk["chunk_id"] not in known_chunk_ids:
                 chunks.append(graph_chunk)

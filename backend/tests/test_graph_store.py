@@ -370,7 +370,16 @@ def test_database_schema_compiles_for_postgresql():
     assert "FOREIGN KEY(workspace_id, target_dataset_id, target_id)" in edge_ddl
 
 
-def test_delete_dataset_graph_routes_to_neo4j_when_configured(monkeypatch):
+def test_delete_dataset_graph_cleans_neo4j_and_sqlite_when_configured(
+    monkeypatch,
+    tmp_path,
+):
+    database_url = database_url_for_path(tmp_path / "graph.db")
+    replace_graph(
+        graph_for("dataset-1"),
+        ["dataset-1"],
+        database_url=database_url,
+    )
     deleted = []
     monkeypatch.setattr(neo4j_store, "is_configured", lambda: True)
     monkeypatch.setattr(
@@ -378,16 +387,14 @@ def test_delete_dataset_graph_routes_to_neo4j_when_configured(monkeypatch):
         "delete_dataset_graph",
         lambda dataset_id: deleted.append(dataset_id),
     )
-    monkeypatch.setattr(
-        "backend.app.services.graph_store.initialize_database",
-        lambda *_args, **_kwargs: pytest.fail(
-            "The configured Neo4j store should handle graph deletion."
-        ),
-    )
 
-    delete_dataset_graph("dataset-1", database_url="sqlite:///:memory:")
+    delete_dataset_graph("dataset-1", database_url=database_url)
 
     assert deleted == ["dataset-1"]
+    assert get_persisted_graph(
+        dataset_ids=["dataset-1"],
+        database_url=database_url,
+    )["nodes"] == []
 
 
 def test_delete_dataset_graph_falls_back_when_neo4j_is_unavailable(
@@ -408,5 +415,15 @@ def test_delete_dataset_graph_falls_back_when_neo4j_is_unavailable(
         unavailable,
     )
     database_url = database_url_for_path(tmp_path / "graph.db")
+    replace_graph(
+        graph_for("dataset-1"),
+        ["dataset-1"],
+        database_url=database_url,
+    )
 
-    delete_dataset_graph("dataset-1", database_url=database_url)
+    with pytest.raises(neo4j_store.Neo4jStoreError):
+        delete_dataset_graph("dataset-1", database_url=database_url)
+    assert get_persisted_graph(
+        dataset_ids=["dataset-1"],
+        database_url=database_url,
+    )["nodes"] == []

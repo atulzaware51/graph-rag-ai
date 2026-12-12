@@ -478,7 +478,7 @@ def sync_graph(scope_id: str, graph: dict[str, Any]) -> bool:
                     ).consume()
                 transaction.run(
                     """
-                    MATCH (node:GraphNode)
+                    MATCH (node:GraphNode {scope_id: $scope_id})
                     WHERE NOT node.id IN $node_ids
                     DETACH DELETE node
                     """,

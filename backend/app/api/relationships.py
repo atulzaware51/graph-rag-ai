@@ -9,7 +9,11 @@ from backend.app.services.relationship_inference import (
     RelationshipInferenceError,
     infer_relationships,
 )
-from backend.app.api.auth import ownership_id, require_auth
+from backend.app.api.auth import (
+    ownership_id,
+    rate_limit_dependency,
+    require_auth,
+)
 from backend.app.services.auth_store import AuthUser
 from backend.app.services.dataset_reader import list_datasets
 from typing import Annotated
@@ -19,31 +23,46 @@ from typing import Annotated
 router = APIRouter(
     prefix="/relationships",
     tags=["Relationships"],
-    dependencies=[Depends(require_auth)],
+    dependencies=[
+        Depends(require_auth),
+        Depends(
+            rate_limit_dependency(
+                "api",
+                limit=120,
+                window_seconds=60,
+            )
+        ),
+    ],
 )
 
 
 # Define a GET HTTP endpoint for the root of this router's prefix (i.e., GET /relationships/)
-@router.get("/")
+@router.get(
+    "/",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                "relationship-inference",
+                limit=10,
+                window_seconds=60,
+            )
+        )
+    ],
+)
 def get_relationships(
     user: Annotated[AuthUser, Depends(require_auth)],
 ):
     """Return candidate relationships across stored datasets."""
     try:
-        # Call the backend service function to analyze and infer relationships between all datasets
-        result = infer_relationships()
         owner_id = ownership_id(user)
         if owner_id is not None:
-            owned_ids = {
+            owned_ids = [
                 item["dataset_id"]
                 for item in list_datasets(owner_id=owner_id)
-            }
-            result["relationships"] = [
-                relationship
-                for relationship in result.get("relationships", [])
-                if relationship.get("source_dataset_id") in owned_ids
-                and relationship.get("target_dataset_id") in owned_ids
             ]
+            result = infer_relationships(dataset_ids=owned_ids)
+        else:
+            result = infer_relationships()
 
         # Return a dictionary combining a manual "status" key with all the key-value pairs 
         # returned by the `infer_relationships()` function (using the ** unpacking operator)

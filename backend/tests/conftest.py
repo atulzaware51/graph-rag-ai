@@ -7,6 +7,9 @@ import pytest
 
 
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+os.environ["GRAPHSHEET_TEST_MODE"] = "1"
+os.environ["ENVIRONMENT"] = "test"
+os.environ.pop("RENDER", None)
 for variable in (
     "GEMINI_API_KEY",
     "GEMINI_MODEL",
@@ -21,6 +24,7 @@ for variable in (
     "NEO4J_PASSWORD",
     "NEO4J_DATABASE",
     "EMBEDDING_MODEL",
+    "TRUSTED_PROXY_CIDRS",
 ):
     os.environ.pop(variable, None)
 

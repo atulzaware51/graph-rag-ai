@@ -19,6 +19,7 @@ GraphSheet AI is a spreadsheet analysis application built with FastAPI, SQLite o
 - Show a timestamped graph preview for each uploaded sheet in Overview, limited to the sheet and its entity/column nodes.
 - Delete a dataset with its graph inputs, searchable chunks, and dataset-linked conversation/query history; deleting a chat in the web interface removes only that chat and its local history.
 - Persist chat messages, selected-sheet links, SQL query events, evidence references, and query results in SQLite. Dataset graph nodes and directed edges use Neo4j when configured, with the SQL graph store as an availability fallback; otherwise they use the database selected by `DATABASE_URL` (SQLite by default, PostgreSQL supported).
+- When Neo4j is configured but external graph cleanup fails during a dataset or conversation deletion, the API reports HTTP 202 while a cleanup job is durably queued in SQLite for background retry. Keep the application database persistent so queued cleanup survives restarts.
 - Use chat-scoped RAG and SQL endpoints that supply selected-sheet graph context and recent chat history to generation; retrieval and SQL access are restricted to the chat's selected sheets.
 - Preserve selected-sheet conversational context, including prior SQL results, for follow-up questions; exclude past answers tied to sheets that are no longer selected.
 - Chat RAG retrieves selected-sheet evidence from ChromaDB and uses graph `Evidence` nodes, matching column nodes, and candidate relationship neighbors as context. ChromaDB is a vector index, not a graph database. The knowledge graph is stored in Neo4j when configured and rebuilt from SQLite dataset records; if Neo4j is unavailable, the configured SQL graph store is used as a fallback. Answers report source chunk IDs and matched columns; candidate relationships remain heuristic.
@@ -182,6 +183,8 @@ The repository includes a production multi-stage `Dockerfile`. It builds the
 React frontend, installs the FastAPI backend dependencies, runs as a
 production FastAPI process, supports the runtime `PORT`, and publishes `/health` for load-balancer
 or container health checks.
+The bundled `/app` frontend uses same-origin API requests; a separately hosted
+Vercel frontend must set `VITE_API_BASE_URL` to the backend's HTTPS URL.
 
 Local container build and run:
 
@@ -208,7 +211,9 @@ AWS deployment options:
   restrict SSH and application ports, and back up the Docker volumes.
 
 Set `PORT=8000`, `CHROMA_PERSIST_DIRECTORY=/app/data/chroma`, and
-`CORS_ALLOW_ORIGINS` to the exact public frontend origins. Put API keys in AWS
+`CORS_ALLOW_ORIGINS` to the exact public HTTPS frontend origins. Production
+startup rejects an empty allowlist, wildcard origins, HTTP origins, and
+localhost/loopback origins. Put API keys in AWS
 Secrets Manager or ECS/App Runner environment secret injection; never bake
 them into an image or commit `.env`. The provided ECS Fargate stack uses Cognito
 for ALB authentication, RDS PostgreSQL for application persistence, and EFS for
@@ -246,10 +251,16 @@ Required initial environment values:
 LLM_PROVIDER=gemini
 GEMINI_API_KEY=<your-free-or-paid-provider-key>
 CHROMA_PERSIST_DIRECTORY=/app/data/chroma
-HF_HOME=/app/.cache/huggingface
+HF_HOME=/app/data/huggingface
 EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
 CORS_ALLOW_ORIGINS=<your-render-or-custom-origin>
 ```
+
+For databases created before dataset ownership was tracked, take a backup
+before enabling multi-user access. The additive schema update leaves historical
+rows unowned; normal user-scoped APIs keep them inaccessible. Do not assign
+them to the first registered user. Backfill ownership only from verified
+records, and leave ownership unknown where it cannot be established.
 
 ## Environment variables
 
@@ -257,6 +268,9 @@ CORS_ALLOW_ORIGINS=<your-render-or-custom-origin>
 |---|---|---|---|
 | `AUTH_ENABLED` | Enables registration, login, and protected APIs | Yes in production | No |
 | `AUTH_SESSION_COOKIE` | HTTP-only session cookie name | Optional | No |
+| `AUTH_COOKIE_SAMESITE` | Cookie SameSite mode: lax, strict, or none | Optional | No |
+| `AUTH_COOKIE_SECURE` | Sets the Secure cookie attribute | Required for HTTPS | No |
+| `AUTH_COOKIE_DOMAIN` | Optional parent-domain cookie scope | Optional | No |
 | `GEMINI_API_KEY` | Gemini provider credential | For Gemini | Yes |
 | `GROQ_API_KEY` | Groq provider credential | For Groq fallback | Yes |
 | `MISTRAL_API_KEY` | Mistral provider credential | For Mistral fallback | Yes |
@@ -270,7 +284,97 @@ CORS_ALLOW_ORIGINS=<your-render-or-custom-origin>
 | `NEO4J_USERNAME` | Optional Neo4j user | Optional | Yes |
 | `NEO4J_PASSWORD` | Optional Neo4j password | Optional | Yes |
 | `NEO4J_DATABASE` | Optional Neo4j database | Optional | No |
-| `CORS_ALLOW_ORIGINS` | Exact allowed browser origins | Recommended | No |
+| `CORS_ALLOW_ORIGINS` | Comma-separated exact browser origins; required in production | Yes in production | No |
+| `TRUSTED_PROXY_CIDRS` | CIDRs of verified reverse proxies allowed to supply forwarded client IPs | When behind a proxy | No |
 
-Session authentication is enabled in the application; keep the public demo restricted to
-non-sensitive spreadsheets until authentication is added.
+Production must be detected by `ENVIRONMENT=production` or the hosting
+platform's `RENDER=true`, and must set `AUTH_COOKIE_SECURE=true`; startup
+rejects insecure cookie settings. Configure
+`CORS_ALLOW_ORIGINS` with each exact HTTPS origin that uses the API, without a
+path or trailing slash. Wildcards and localhost are not accepted in production.
+Credentialed CORS is restricted to that list and explicitly permits the
+`X-CSRF-Token` header.
+
+Persistent SQLite rate limits are atomic across requests handled by the same
+database: login allows five attempts per email and client IP per 15 minutes,
+with an additional 30-attempt per-IP ceiling; registration allows 10 attempts
+per IP per 15 minutes. Protected API routes have a 120-request per-user/IP
+per-minute ceiling, with lower limits for uploads and AI/graph operations.
+Responses include rate-limit headers and `Retry-After` when blocked. When the
+backend is behind a reverse proxy, set `TRUSTED_PROXY_CIDRS` only to verified
+proxy networks; forwarded IP headers are ignored for untrusted peers. Leaving
+it blank is safe but may group clients under the proxy's address. The current
+limiter is backed by the local SQLite database and therefore requires a
+single-host deployment; multi-instance deployments need an approved shared
+rate-limit store.
+
+Cookie-authenticated `POST`, `PUT`, `PATCH`, and `DELETE` requests require a
+session-bound CSRF token in `X-CSRF-Token`. The frontend obtains it from
+`GET /auth/csrf` and adds it to state-changing API and upload requests.
+Login and registration instead require an allowed `Origin` in production.
+Missing or untrusted origins are rejected for browser state changes. A
+non-browser client may omit `Origin` only when it authenticates with a Bearer
+token and does not send the session cookie; this exception does not apply to
+login or registration. CORS is not a substitute for these checks.
+
+Session authentication and server-side dataset/conversation ownership are
+implemented. Keep public deployments restricted to non-sensitive spreadsheets
+until the complete deployment receives an end-to-end security review.
+
+## Vercel frontend deployment
+
+Configure the Vercel project with [frontend/vercel.json](frontend/vercel.json):
+
+- Root directory: `frontend`
+- Framework preset: `Vite`
+- Install command: `npm ci`
+- Build command: `npm run build`
+- Output directory: `dist`
+
+Set this Vercel environment variable:
+
+```dotenv
+VITE_API_BASE_URL=https://api.example.com
+```
+
+Do not place provider credentials or database credentials in `VITE_*` variables.
+The frontend is a static SPA and does not contain a FastAPI process or filesystem
+access. It requires a separately hosted HTTPS backend.
+
+No catch-all routing rewrite is required because the React application uses
+state-based navigation rather than React Router. The Vite base path is `/`.
+
+Recommended custom-domain architecture:
+
+```text
+https://app.example.com -> Vercel frontend
+https://api.example.com -> FastAPI backend
+```
+
+Use the same parent domain where practical:
+
+```text
+https://app.example.com
+https://api.example.com
+```
+
+These subdomains are cross-origin but same-site. Configure both origins as
+needed, use `AUTH_COOKIE_SAMESITE=lax`, and keep `AUTH_COOKIE_SECURE=true`.
+`AUTH_COOKIE_DOMAIN` can usually remain blank because the browser sends the
+API's host-only cookie to the API. A same-origin reverse proxy is another
+option. Truly unrelated frontend and backend sites require
+`AUTH_COOKIE_SAMESITE=none`; browsers may block those third-party cookies, so
+prefer a custom backend domain under the frontend's registrable domain.
+
+For truly unrelated frontend and backend sites, configure:
+
+```dotenv
+CORS_ALLOW_ORIGINS=https://app.example.com
+AUTH_COOKIE_SAMESITE=none
+AUTH_COOKIE_SECURE=true
+AUTH_COOKIE_DOMAIN=
+ENVIRONMENT=production
+```
+
+For same-site subdomains or a same-origin proxy, `AUTH_COOKIE_SAMESITE=lax`
+can be used. `AUTH_COOKIE_SECURE=true` is required for HTTPS cookies.

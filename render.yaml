@@ -10,7 +10,7 @@ services:
       - key: CHROMA_PERSIST_DIRECTORY
         value: /app/data/chroma
       - key: HF_HOME
-        value: /app/.cache/huggingface
+        value: /app/data/huggingface
       - key: EMBEDDING_MODEL
         value: sentence-transformers/all-MiniLM-L6-v2
       - key: LLM_PROVIDER
@@ -37,6 +37,12 @@ services:
         value: "true"
       - key: AUTH_SESSION_COOKIE
         value: graphsheet_session
+      - key: AUTH_COOKIE_SAMESITE
+        value: lax
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      - key: AUTH_COOKIE_DOMAIN
+        sync: false
     disk:
       name: graphsheet-data
       mountPath: /app/data

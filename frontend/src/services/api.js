@@ -2,14 +2,91 @@
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ||
   (import.meta.env.DEV ? 'http://localhost:8001' : '')
+const SAME_ORIGIN_API_ALLOWED =
+  import.meta.env.VITE_ALLOW_SAME_ORIGIN_API === 'true'
+
+function requireApiBaseUrl() {
+  if (
+    import.meta.env.PROD &&
+    !import.meta.env.VITE_API_BASE_URL &&
+    !SAME_ORIGIN_API_ALLOWED
+  ) {
+    throw new Error(
+      'Production API configuration is missing. Set VITE_API_BASE_URL to the hosted FastAPI backend URL.',
+    )
+  }
+  return API_BASE_URL
+}
+
+let csrfTokenValue
+let csrfTokenRequest
+
+function clearCsrfToken() {
+  csrfTokenValue = undefined
+  csrfTokenRequest = undefined
+}
+
+async function getCsrfToken(apiBaseUrl) {
+  if (csrfTokenValue !== undefined) return csrfTokenValue
+  if (!csrfTokenRequest) {
+    csrfTokenRequest = (async () => {
+      let response
+      try {
+        response = await fetch(`${apiBaseUrl}/auth/csrf`, {
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        })
+      } catch (error) {
+        throw new Error(
+          'Unable to verify the session with the API.',
+          { cause: error },
+        )
+      }
+
+      if (!response.ok) {
+        throw new Error(
+          'Unable to verify the session. Sign in again before continuing.',
+        )
+      }
+
+      const data = await response.json()
+      if (
+        data?.csrf_token !== null &&
+        typeof data?.csrf_token !== 'string'
+      ) {
+        throw new Error('The server returned an invalid CSRF token.')
+      }
+      csrfTokenValue = data.csrf_token
+      return csrfTokenValue
+    })().finally(() => {
+      csrfTokenRequest = undefined
+    })
+  }
+  return csrfTokenRequest
+}
 
 async function request(endpoint, options = {}) {
   // Normalize network, response-format, and API errors for the UI.
   let response
+  const apiBaseUrl = requireApiBaseUrl()
+  const method = (options.method || 'GET').toUpperCase()
+  const authEntryPoint = (
+    endpoint === '/auth/login' || endpoint === '/auth/register'
+  )
+  const csrfToken = (
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && !authEntryPoint
+      ? await getCsrfToken(apiBaseUrl)
+      : null
+  )
 
   try {
-    response = await fetch(`${API_BASE_URL}${endpoint}`, {
+    response = await fetch(`${apiBaseUrl}${endpoint}`, {
       ...options,
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(options.headers || {}),
+        ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
+      },
       credentials: 'include',
     })
   } catch (error) {
@@ -18,6 +95,10 @@ async function request(endpoint, options = {}) {
       'Cannot connect to the API. Check that FastAPI is running on port 8001.',
       { cause: error },
     )
+  }
+
+  if (authEntryPoint || endpoint === '/auth/logout') {
+    clearCsrfToken()
   }
 
   const contentType = response.headers.get('content-type') || ''
@@ -431,6 +512,13 @@ export function uploadDataset(file, onProgress) {
     return Promise.reject(new Error('Select a file to upload.'))
   }
 
+  let apiBaseUrl
+  try {
+    apiBaseUrl = requireApiBaseUrl()
+  } catch (error) {
+    return Promise.reject(error)
+  }
+
   const allowedExtensions = ['.csv', '.xls', '.xlsx']
   const filename = file.name.toLowerCase()
 
@@ -451,11 +539,16 @@ export function uploadDataset(file, onProgress) {
   const formData = new FormData()
   formData.append('file', file)
 
-  return new Promise((resolve, reject) => {
+  return getCsrfToken(apiBaseUrl).then((csrfToken) => new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
 
-    xhr.open('POST', `${API_BASE_URL}/documents/upload`)
+    xhr.open('POST', `${apiBaseUrl}/documents/upload`)
+    xhr.withCredentials = true
     xhr.setRequestHeader('Accept', 'application/json')
+    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest')
+    if (csrfToken) {
+      xhr.setRequestHeader('X-CSRF-Token', csrfToken)
+    }
 
     xhr.upload.addEventListener('progress', (event) => {
       if (
@@ -512,7 +605,7 @@ export function uploadDataset(file, onProgress) {
     })
 
     xhr.send(formData)
-  })
+  }))
 }
 
 

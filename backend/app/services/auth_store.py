@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import math
 import os
 import secrets
 import sqlite3
@@ -29,6 +30,15 @@ class AuthUser:
     user_id: str
     email: str
     display_name: str
+
+
+@dataclass(frozen=True)
+class RateLimitDecision:
+    allowed: bool
+    limit: int
+    remaining: int
+    reset_at: datetime
+    retry_after_seconds: int
 
 
 def auth_enabled() -> bool:
@@ -86,6 +96,24 @@ def initialize_auth(database_path: str | Path = DEFAULT_DATABASE) -> None:
         )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id)"
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS auth_attempts (
+                attempt_id TEXT PRIMARY KEY,
+                action TEXT NOT NULL,
+                key TEXT NOT NULL,
+                attempted_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_auth_attempts_lookup "
+            "ON auth_attempts(action, key, attempted_at)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_auth_attempts_timestamp "
+            "ON auth_attempts(attempted_at)"
         )
 
 
@@ -249,3 +277,64 @@ def revoke_session(
             """,
             (_utc_iso(), token_hash),
         )
+
+
+def consume_auth_rate_limit(
+    action: str,
+    key: str,
+    *,
+    limit: int,
+    window_seconds: int,
+    database_path: str | Path = DEFAULT_DATABASE,
+) -> RateLimitDecision:
+    """Atomically decide and record one request in the persistent rate window."""
+    if not action or not key or limit < 1 or window_seconds < 1:
+        raise ValueError("Rate-limit action, key, limit, and window are required.")
+
+    initialize_auth(database_path)
+    now = _utc_now().replace(microsecond=0)
+    cutoff = _utc_iso(now - timedelta(seconds=window_seconds))
+    with _connection(database_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            "DELETE FROM auth_attempts WHERE attempted_at < ?",
+            (cutoff,),
+        )
+        row = connection.execute(
+            """
+            SELECT COUNT(*) AS attempt_count, MIN(attempted_at) AS oldest_attempt
+            FROM auth_attempts
+            WHERE action = ? AND key = ? AND attempted_at >= ?
+            """,
+            (action, key, cutoff),
+        ).fetchone()
+        attempt_count = int(row["attempt_count"])
+        reset_at = (
+            datetime.fromisoformat(row["oldest_attempt"])
+            + timedelta(seconds=window_seconds)
+            if row["oldest_attempt"] is not None
+            else now + timedelta(seconds=window_seconds)
+        )
+        allowed = attempt_count < limit
+        if allowed:
+            connection.execute(
+                """
+                INSERT INTO auth_attempts (
+                    attempt_id, action, key, attempted_at
+                ) VALUES (?, ?, ?, ?)
+                """,
+                (uuid.uuid4().hex, action, key, _utc_iso(now)),
+            )
+            attempt_count += 1
+
+    retry_after = max(
+        1,
+        math.ceil((reset_at - now).total_seconds()),
+    )
+    return RateLimitDecision(
+        allowed=allowed,
+        limit=limit,
+        remaining=max(0, limit - attempt_count),
+        reset_at=reset_at,
+        retry_after_seconds=retry_after,
+    )

@@ -406,7 +406,9 @@ def test_delete_conversation_removes_its_history_graph_only(tmp_path):
     )["events"] == []
 
 
-def test_neo4j_failure_preserves_conversation_in_sqlite(tmp_path, monkeypatch):
+def test_neo4j_failure_still_deletes_conversation_from_sqlite(tmp_path, monkeypatch):
+    from backend.app.services.graph_cleanup import has_pending_graph_cleanup
+
     database_path = tmp_path / "conversation.db"
     conversation = create_conversation(
         title="Keep on failed graph deletion",
@@ -421,17 +423,29 @@ def test_neo4j_failure_preserves_conversation_in_sqlite(tmp_path, monkeypatch):
         "delete_graphs",
         lambda _scopes: (_ for _ in ()).throw(failure),
     )
+    monkeypatch.setattr(neo4j_store, "is_configured", lambda: True)
 
+    assert delete_conversation(
+        conversation["conversation_id"],
+        database_path,
+    )
     with pytest.raises(ConversationStoreError):
-        delete_conversation(
+        get_conversation(
             conversation["conversation_id"],
             database_path,
         )
-
-    assert get_conversation(
-        conversation["conversation_id"],
+    assert has_pending_graph_cleanup(
         database_path,
-    )["conversation_id"] == conversation["conversation_id"]
+        group_id=conversation["conversation_id"],
+    )
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute(
+            """
+            SELECT COUNT(*) FROM graph_cleanup_jobs
+            WHERE group_id = ?
+            """,
+            (conversation["conversation_id"],),
+        ).fetchone()[0] == 2
 
 
 def test_conversation_graph_falls_back_to_sqlite_when_neo4j_fails(

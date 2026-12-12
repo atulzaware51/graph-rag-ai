@@ -187,3 +187,73 @@ def test_rejects_csv_above_row_limit_before_loading_dataframe(tmp_path):
 
     with pytest.raises(IngestionError, match="supported row limit"):
         inspect_spreadsheet(csv_path, "too-many-rows.csv")
+
+
+def test_rejects_csv_above_total_cell_limit(tmp_path, monkeypatch):
+    csv_path = tmp_path / "too-many-cells.csv"
+    csv_path.write_text("left,right\n1,2\n3,4\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "backend.app.services.ingestion.MAX_SPREADSHEET_CELLS",
+        5,
+    )
+
+    with pytest.raises(IngestionError, match="supported cell limit"):
+        inspect_spreadsheet(csv_path, "too-many-cells.csv")
+
+
+def test_rejects_xlsx_above_aggregate_cell_limit(tmp_path, monkeypatch):
+    excel_path = tmp_path / "too-many-cells.xlsx"
+    workbook = pd.ExcelWriter(excel_path, engine="openpyxl")
+    pd.DataFrame({"left": [1], "right": [2]}).to_excel(
+        workbook,
+        sheet_name="First",
+        index=False,
+    )
+    pd.DataFrame({"left": [3], "right": [4]}).to_excel(
+        workbook,
+        sheet_name="Second",
+        index=False,
+    )
+    workbook.close()
+    monkeypatch.setattr(
+        "backend.app.services.ingestion.MAX_SPREADSHEET_CELLS",
+        6,
+    )
+
+    with pytest.raises(IngestionError, match="supported cell limit"):
+        get_spreadsheet_sheet_names(excel_path, "too-many-cells.xlsx")
+
+
+def test_rejects_csv_cells_above_text_limit(tmp_path, monkeypatch):
+    csv_path = tmp_path / "long-cell.csv"
+    csv_path.write_text("v\n12345\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "backend.app.services.ingestion.MAX_CELL_CHARACTERS",
+        4,
+    )
+
+    with pytest.raises(IngestionError, match="supported text limit"):
+        inspect_spreadsheet(csv_path, "long-cell.csv")
+
+
+def test_rejects_workbooks_above_worksheet_limit(tmp_path, monkeypatch):
+    excel_path = tmp_path / "many-sheets.xlsx"
+    workbook = pd.ExcelWriter(excel_path, engine="openpyxl")
+    pd.DataFrame({"value": [1]}).to_excel(
+        workbook,
+        sheet_name="First",
+        index=False,
+    )
+    pd.DataFrame({"value": [2]}).to_excel(
+        workbook,
+        sheet_name="Second",
+        index=False,
+    )
+    workbook.close()
+    monkeypatch.setattr(
+        "backend.app.services.ingestion.MAX_WORKSHEETS",
+        1,
+    )
+
+    with pytest.raises(IngestionError, match="worksheets"):
+        get_spreadsheet_sheet_names(excel_path, "many-sheets.xlsx")

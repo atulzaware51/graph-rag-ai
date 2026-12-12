@@ -54,7 +54,7 @@ def test_preview_api_returns_rows_and_validates_limit(monkeypatch):
     monkeypatch.setattr(
         datasets_api,
         "get_dataset_preview",
-        lambda dataset_id, limit: [{"name": "alpha"}],
+        lambda dataset_id, limit, owner_id=None: [{"name": "alpha"}],
     )
 
     response = client.get(f"/datasets/{'a' * 32}/preview?limit=5")

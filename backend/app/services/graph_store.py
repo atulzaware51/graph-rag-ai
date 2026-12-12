@@ -564,14 +564,16 @@ def delete_dataset_graph(
     )
     from backend.app.services import neo4j_store
 
+    neo4j_cleanup_error: neo4j_store.Neo4jStoreError | None = None
     if neo4j_store.is_configured():
         try:
             neo4j_store.delete_dataset_graph(dataset_id)
         except neo4j_store.Neo4jStoreError as exc:
+            neo4j_cleanup_error = exc
             logger.warning(
                 "Neo4j knowledge graph unavailable during dataset deletion; "
-                "falling back to the local graph store: %s",
-                exc,
+                "local cleanup will run and external cleanup will be queued (%s).",
+                exc.code,
             )
         else:
             _update_dataset_graph_status(
@@ -579,7 +581,6 @@ def delete_dataset_graph(
                 status="pending",
                 database_url=database_url,
             )
-            return
     try:
         initialize_database(database_url)
         engine = get_database_engine(database_url)
@@ -624,3 +625,5 @@ def delete_dataset_graph(
         raise GraphPersistenceError(
             "Could not remove the dataset's persistent knowledge graph."
         ) from exc
+    if neo4j_cleanup_error is not None:
+        raise neo4j_cleanup_error

@@ -7,7 +7,7 @@
 from backend.app.services.text_to_sql_service import TextToSQLError
 from backend.app.services.text_to_sql_graph import ask_with_sql_graph
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from typing import Annotated
 from pydantic import BaseModel, Field
 
@@ -37,16 +37,31 @@ from backend.app.services.graph_service import (
     GraphServiceError,
     build_graph_for_scope,
 )
+from backend.app.services.graph_cleanup import has_pending_graph_cleanup
 from backend.app.services.neo4j_store import Neo4jStoreError
+from backend.app.services.sql_service import DEFAULT_DATABASE
 from backend.app.api.neo4j_errors import neo4j_unavailable_response
-from backend.app.api.auth import ownership_id, require_auth
+from backend.app.api.auth import (
+    ownership_id,
+    rate_limit_dependency,
+    require_auth,
+)
 from backend.app.services.auth_store import AuthUser
 
 
 router = APIRouter(
     prefix="/datasets",
     tags=["Datasets"],
-    dependencies=[Depends(require_auth)],
+    dependencies=[
+        Depends(require_auth),
+        Depends(
+            rate_limit_dependency(
+                "api",
+                limit=120,
+                window_seconds=60,
+            )
+        ),
+    ],
 )
 
 
@@ -95,20 +110,43 @@ def get_all_datasets(
 def delete_dataset(
     dataset_id: str,
     user: Annotated[AuthUser, Depends(require_auth)],
+    response: Response,
 ):
     """Delete a dataset and all associated graph and conversation data."""
     try:
         owner_id = ownership_id(user)
         deleted = (
-            delete_spreadsheet(dataset_id, owner_id=owner_id)
+            delete_spreadsheet(
+                dataset_id,
+                database_path=DEFAULT_DATABASE,
+                owner_id=owner_id,
+            )
             if owner_id is not None
-            else delete_spreadsheet(dataset_id)
+            else delete_spreadsheet(
+                dataset_id,
+                database_path=DEFAULT_DATABASE,
+            )
         )
         if not deleted:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Dataset not found.",
             )
+        if has_pending_graph_cleanup(
+            DEFAULT_DATABASE,
+            group_id=dataset_id,
+        ):
+            response.status_code = status.HTTP_202_ACCEPTED
+            return {
+                "status": "accepted",
+                "dataset_id": dataset_id,
+                "deleted": True,
+                "cleanup_pending": True,
+                "message": (
+                    "Dataset records were removed; external graph cleanup "
+                    "is queued for retry."
+                ),
+            }
         return {
             "status": "success",
             "dataset_id": dataset_id,
@@ -128,7 +166,18 @@ def delete_dataset(
         ) from exc
 
 
-@router.get("/{dataset_id}/schema")
+@router.get(
+    "/{dataset_id}/schema",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                "dataset-profile",
+                limit=20,
+                window_seconds=60,
+            )
+        )
+    ],
+)
 def get_dataset_schema(
     dataset_id: str,
     user: Annotated[AuthUser, Depends(require_auth)],
@@ -161,18 +210,14 @@ def get_dataset_rows(
 ):
     """Return a bounded preview of stored dataset rows."""
     try:
+        owner_id = ownership_id(user)
         return {
             "status": "success",
             "dataset_id": dataset_id,
-            "rows": (
-                (
-                    get_dataset_preview(dataset_id, limit=limit)
-                    if ownership_id(user) is None
-                    else (
-                        get_dataset_details(dataset_id, owner_id=ownership_id(user))
-                        and get_dataset_preview(dataset_id, limit=limit)
-                    )
-                )
+            "rows": get_dataset_preview(
+                dataset_id,
+                limit=limit,
+                owner_id=owner_id,
             ),
         }
     except DatasetNotFoundError as exc:
@@ -187,7 +232,18 @@ def get_dataset_rows(
         ) from exc
 
 
-@router.get("/{dataset_id}/search")
+@router.get(
+    "/{dataset_id}/search",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                "dataset-search",
+                limit=30,
+                window_seconds=60,
+            )
+        )
+    ],
+)
 def search_dataset(
     dataset_id: str,
     query: str = Query(min_length=1, max_length=2000),
@@ -230,7 +286,18 @@ def search_dataset(
         ) from exc
 
 
-@router.post("/{dataset_id}/ask")
+@router.post(
+    "/{dataset_id}/ask",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                "dataset-ask",
+                limit=20,
+                window_seconds=60,
+            )
+        )
+    ],
+)
 def ask_dataset_question(
     dataset_id: str,
     request: AskRequest,
@@ -293,7 +360,18 @@ def ask_dataset_question(
 
 
 
-@router.post("/{dataset_id}/ask-sql")
+@router.post(
+    "/{dataset_id}/ask-sql",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                "dataset-sql",
+                limit=10,
+                window_seconds=60,
+            )
+        )
+    ],
+)
 def ask_dataset_with_sql(
     dataset_id: str,
     request: AskSQLRequest,
@@ -378,6 +456,12 @@ def ask_dataset_with_sql(
     except HTTPException:
         # Preserve the HTTP status and detail selected above.
         raise
+
+    except DatasetNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Dataset not found.",
+        ) from exc
 
     except ValueError as exc:
         raise HTTPException(
