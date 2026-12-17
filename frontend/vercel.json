@@ -6,6 +6,22 @@
   "installCommand": "npm ci",
   "rewrites": [
     {
+      "source": "/relationships/",
+      "destination": "https://graphsheet-ai.duckdns.org/relationships/"
+    },
+    {
+      "source": "/graph/",
+      "destination": "https://graphsheet-ai.duckdns.org/graph/"
+    },
+    {
+      "source": "/conversations/",
+      "destination": "https://graphsheet-ai.duckdns.org/conversations/"
+    },
+    {
+      "source": "/datasets/",
+      "destination": "https://graphsheet-ai.duckdns.org/datasets/"
+    },
+    {
       "source": "/auth/:path*",
       "destination": "https://graphsheet-ai.duckdns.org/auth/:path*"
     },
