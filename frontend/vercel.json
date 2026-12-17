@@ -3,5 +3,35 @@
   "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
-  "installCommand": "npm ci"
+  "installCommand": "npm ci",
+  "rewrites": [
+    {
+      "source": "/auth/:path*",
+      "destination": "https://graphsheet-ai.duckdns.org/auth/:path*"
+    },
+    {
+      "source": "/documents/:path*",
+      "destination": "https://graphsheet-ai.duckdns.org/documents/:path*"
+    },
+    {
+      "source": "/datasets/:path*",
+      "destination": "https://graphsheet-ai.duckdns.org/datasets/:path*"
+    },
+    {
+      "source": "/graph/:path*",
+      "destination": "https://graphsheet-ai.duckdns.org/graph/:path*"
+    },
+    {
+      "source": "/relationships/:path*",
+      "destination": "https://graphsheet-ai.duckdns.org/relationships/:path*"
+    },
+    {
+      "source": "/conversations/:path*",
+      "destination": "https://graphsheet-ai.duckdns.org/conversations/:path*"
+    },
+    {
+      "source": "/health",
+      "destination": "https://graphsheet-ai.duckdns.org/health"
+    }
+  ]
 }
